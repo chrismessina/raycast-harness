@@ -47,11 +47,15 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       TEST_COMMAND: ${{ inputs.test-command }}
-      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      # No credentials kept in .git/config, and GH_TOKEN only in the steps that call GitHub's API:
+      # npm ci and the library's tests run third-party code that must not reach a write token. The
+      # repository is public, so fetches and tag lookups need no credentials.
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Require HEAD to be origin/main's current tip, on a local main
         run: |
           git checkout -q -B main "$GITHUB_SHA"
@@ -82,6 +86,8 @@ jobs:
         run: bash -c "$TEST_COMMAND"
       - name: Commit the release (GitHub signs it)
         if: steps.plan.outputs.phase == 'prepare'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git checkout -q -- .
           node .rx-release/scripts/lib-release.mjs bump "$VERSION"
@@ -111,12 +117,16 @@ jobs:
       # Each of the three is checked on its own and made only when missing, so a re-run after any
       # failure finishes the rest.
       - name: Tag the release commit, if the tag is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$(git ls-remote origin "refs/tags/v$VERSION")" ]; then
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$RELEASE_SHA" > /dev/null
             echo "tagged v$VERSION at $RELEASE_SHA"
           fi
       - name: Create the GitHub release, if it is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ! gh release view "v$VERSION" > /dev/null 2>&1; then
             git fetch -q origin "$RELEASE_SHA"
@@ -127,6 +137,8 @@ jobs:
       # The upload runs in the library's publish.yml, at the tag. A release made with GITHUB_TOKEN
       # triggers no workflow, so publish.yml is started explicitly.
       - name: Start publish.yml at the tag, if npm lacks the version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           name="$(node -p 'require("./package.json").name')"
           # Published, confirmed absent (E404), or unknown; unknown stops.

@@ -37,13 +37,16 @@ jobs:
     runs-on: macos-latest
     env:
       VERSION: ${{ inputs.version }}
-      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       # The commit this run was dispatched at (GITHUB_SHA), on a local `main` so the release check
-      # (which requires HEAD on main, with origin/main its ancestor) accepts it.
+      # (which requires HEAD on main, with origin/main its ancestor) accepts it. No credentials are
+      # kept in .git/config, and GH_TOKEN reaches only the steps that call GitHub's API: npm ci and
+      # the test suite run third-party code. The repository is public, so fetches need no token.
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
       - run: git checkout -q -B main "$GITHUB_SHA"
       - uses: actions/setup-node@v5
         with:
@@ -66,6 +69,8 @@ jobs:
         run: npm run check
       - name: Commit the release (GitHub signs it), then dispatch the publish run at it
         if: steps.plan.outputs.phase == 'prepare'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sha="$(node scripts/ci-commit.mjs "Release $VERSION")"
           echo "release commit: $sha"
@@ -86,4 +91,6 @@ jobs:
       # publish and finish
       - name: Tag and create the GitHub release
         if: steps.plan.outputs.phase == 'publish' || steps.plan.outputs.phase == 'finish'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/github-release.mjs "$VERSION" --ci
