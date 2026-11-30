@@ -14,7 +14,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = join(fileURLToPath(import.meta.url), "..", "..");
+// The repository to commit in is the current directory: rx's release.yml runs this from rx's root,
+// and npm-library-release.yml from the library's checkout.
+const root = process.cwd();
 /** @param {string} cmd @param {string[]} args @param {string} [input] */
 const run = (cmd, args, input) => execFileSync(cmd, args, { cwd: root, encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "inherit"] }).trim();
 

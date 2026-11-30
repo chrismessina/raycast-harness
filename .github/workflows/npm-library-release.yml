@@ -1,0 +1,142 @@
+name: npm library release (reusable)
+
+# The release half of Chris's npm libraries (raycast-logger, raycast-kit, raycast-downloader,
+# raycast-faker). Each library calls this from a small `release.yml` stub, started with
+#   gh workflow run release.yml -f version=x.y.z
+# Phases, from scripts/lib-release.mjs plan:
+#   prepare   bump (package.json, package-lock.json, the CHANGELOG heading), run the library's
+#             tests, commit through the GitHub API (GitHub signs it), then continue
+#   continue  the release commit exists; make whichever of the tag, the GitHub release and the npm
+#             upload (the library's own publish.yml, started at the tag) is still missing
+# This workflow never uploads. publish.yml does, through npm trusted publishing, so each
+# library's npmjs.com trusted publisher names `publish.yml`, and running it at the tag makes the
+# provenance name the release commit. Re-running the same version resumes.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "The version to release (x.y.z)"
+        required: true
+        type: string
+      runs-on:
+        description: "Runner for the tests (macos-latest when the package is darwin-only)"
+        required: false
+        type: string
+        default: ubuntu-latest
+      node-version:
+        required: false
+        type: string
+        default: "24"
+      test-command:
+        description: "The library's test command, run on the bumped tree before anything is written"
+        required: false
+        type: string
+        default: npm test
+
+jobs:
+  release:
+    # Only from main: a dispatch on another branch would release code main never had.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.runs-on }}
+    # An explicit bash shell runs every step with -eo pipefail, so a failing command inside a pipe
+    # stops the step instead of producing an empty result.
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      TEST_COMMAND: ${{ inputs.test-command }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Require HEAD to be origin/main's current tip, on a local main
+        run: |
+          git checkout -q -B main "$GITHUB_SHA"
+          git fetch -q origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || { echo "::error::origin/main moved since this run was dispatched; dispatch again"; exit 1; }
+      # The release scripts, kept out of the library's commit by .git/info/exclude.
+      - uses: actions/checkout@v5
+        with:
+          repository: chrismessina/raycast-harness
+          ref: main
+          path: .rx-release
+          persist-credentials: false
+      - run: echo ".rx-release/" >> .git/info/exclude
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+      - run: npm ci
+      - name: Choose the phase
+        id: plan
+        run: node .rx-release/scripts/lib-release.mjs plan "$VERSION" >> "$GITHUB_OUTPUT"
+
+      # prepare
+      - name: Bump the version
+        if: steps.plan.outputs.phase == 'prepare'
+        run: node .rx-release/scripts/lib-release.mjs bump "$VERSION"
+      - name: Test the bumped tree
+        if: steps.plan.outputs.phase == 'prepare'
+        run: bash -c "$TEST_COMMAND"
+      - name: Commit the release (GitHub signs it)
+        if: steps.plan.outputs.phase == 'prepare'
+        run: |
+          git checkout -q -- .
+          node .rx-release/scripts/lib-release.mjs bump "$VERSION"
+          sha="$(node .rx-release/scripts/ci-commit.mjs "Release $VERSION")"
+          echo "release commit: $sha"
+          echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
+
+      # continue: the release commit is the tag's when the tag exists, else HEAD, which the plan
+      # verified is the release commit.
+      - name: Find the release commit
+        if: steps.plan.outputs.phase == 'continue'
+        env:
+          TAG_EXISTS: ${{ steps.plan.outputs.tag }}
+        run: |
+          if [ "$TAG_EXISTS" = "yes" ]; then
+            # An annotated tag lists its tag object first; the peeled `^{}` line is the commit.
+            # A lookup that fails stops the run (pipefail); one that finds nothing is an error too.
+            tagged="$(git ls-remote origin "refs/tags/v$VERSION^{}" | awk '{print $1}')"
+            [ -n "$tagged" ] || tagged="$(git ls-remote origin "refs/tags/v$VERSION" | awk '{print $1}')"
+            [ -n "$tagged" ] || { echo "::error::the plan saw tag v$VERSION, but it cannot be read now"; exit 1; }
+            echo "RELEASE_SHA=$tagged" >> "$GITHUB_ENV"
+          else
+            # No tag: the plan verified HEAD is the release commit.
+            echo "RELEASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          fi
+
+      # Each of the three is checked on its own and made only when missing, so a re-run after any
+      # failure finishes the rest.
+      - name: Tag the release commit, if the tag is missing
+        run: |
+          if [ -z "$(git ls-remote origin "refs/tags/v$VERSION")" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$RELEASE_SHA" > /dev/null
+            echo "tagged v$VERSION at $RELEASE_SHA"
+          fi
+      - name: Create the GitHub release, if it is missing
+        run: |
+          if ! gh release view "v$VERSION" > /dev/null 2>&1; then
+            git fetch -q origin "$RELEASE_SHA"
+            git show "$RELEASE_SHA:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
+            node .rx-release/scripts/lib-release.mjs notes "$VERSION" "$RUNNER_TEMP/CHANGELOG.md" > "$RUNNER_TEMP/notes.md"
+            gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+      # The upload runs in the library's publish.yml, at the tag. A release made with GITHUB_TOKEN
+      # triggers no workflow, so publish.yml is started explicitly.
+      - name: Start publish.yml at the tag, if npm lacks the version
+        run: |
+          name="$(node -p 'require("./package.json").name')"
+          # Published, confirmed absent (E404), or unknown; unknown stops.
+          set +e; out="$(npm view "$name@$VERSION" version 2>&1)"; code=$?; set -e
+          if [ "$code" -eq 0 ] && [ "$out" = "$VERSION" ]; then
+            echo "npm already lists $name@$VERSION"
+          elif printf '%s' "$out" | grep -q E404; then
+            gh workflow run publish.yml --ref "v$VERSION"
+            echo "started publish.yml at v$VERSION; watch it: that run is where npm is reached"
+          else
+            echo "::error::could not tell whether npm lists $name@$VERSION: $out"
+            exit 1
+          fi
