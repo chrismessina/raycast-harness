@@ -63,7 +63,8 @@
     "@types/node": "22.20.5",
     "@types/pngjs": "6.0.5",
     "eslint": "10.14.0",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "yaml": "2.9.1"
   },
   "exports": {
     "./eslint-plugin": "./eslint-plugin/index.mjs",

@@ -11,6 +11,15 @@ name: npm library release (reusable)
 # This workflow never uploads. publish.yml does, through npm trusted publishing, so each
 # library's npmjs.com trusted publisher names `publish.yml`, and running it at the tag makes the
 # provenance name the release commit. Re-running the same version resumes.
+#
+# No privileged job runs third-party code (docs/plans/2026-12-07-release-job-split.md in
+# raycast-harness):
+#   test     contents: read, no secrets. The only job that runs `npm ci` and the library's tests.
+#   release  contents + actions: write. A fresh checkout, no `npm ci`: git, gh, the npm CLI and
+#            the harness scripts (Node built-ins only). It recomputes the plan and fails if the
+#            test job's outputs disagree; upstream outputs reach shell only through `env:`.
+# Both jobs check out the harness at this reusable workflow's own revision (job.workflow_sha),
+# never `main`, and verify the checked-out HEAD is that commit.
 
 on:
   workflow_call:
@@ -34,11 +43,15 @@ on:
         type: string
         default: npm test
 
+permissions: {}
+
 jobs:
-  release:
+  test:
     # Only from main: a dispatch on another branch would release code main never had.
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
     # An explicit bash shell runs every step with -eo pipefail, so a failing command inside a pipe
     # stops the step instead of producing an empty result.
     defaults:
@@ -47,12 +60,13 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       TEST_COMMAND: ${{ inputs.test-command }}
-      GH_REPO: ${{ github.repository }}
+    outputs:
+      phase: ${{ steps.plan.outputs.phase }}
+      tag: ${{ steps.plan.outputs.tag }}
     steps:
-      # No credentials kept in .git/config, and GH_TOKEN only in the steps that call GitHub's API:
-      # npm ci and the library's tests run third-party code that must not reach a write token. The
-      # repository is public, so fetches and tag lookups need no credentials.
-      - uses: actions/checkout@v5
+      # No credentials kept in .git/config. The repository is public, so fetches and tag lookups
+      # need no credentials.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -61,15 +75,26 @@ jobs:
           git checkout -q -B main "$GITHUB_SHA"
           git fetch -q origin main
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || { echo "::error::origin/main moved since this run was dispatched; dispatch again"; exit 1; }
-      # The release scripts, kept out of the library's commit by .git/info/exclude.
-      - uses: actions/checkout@v5
+      # The release scripts at this workflow's own revision, kept out of the library's commit by
+      # .git/info/exclude.
+      - name: Require the harness revision to be a commit SHA
+        env:
+          HARNESS_SHA: ${{ job.workflow_sha }}
+        run: |
+          [[ "$HARNESS_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is '$HARNESS_SHA', not a 40-character commit SHA"; exit 1; }
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          repository: chrismessina/raycast-harness
-          ref: main
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .rx-release
           persist-credentials: false
-      - run: echo ".rx-release/" >> .git/info/exclude
-      - uses: actions/setup-node@v5
+      - name: Require the harness checkout to be that revision
+        env:
+          HARNESS_SHA: ${{ job.workflow_sha }}
+        run: |
+          test "$(git -C .rx-release rev-parse HEAD)" = "$HARNESS_SHA" || { echo "::error::the harness checkout is not $HARNESS_SHA"; exit 1; }
+          echo ".rx-release/" >> .git/info/exclude
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ inputs.node-version }}
       - run: npm ci
@@ -84,12 +109,73 @@ jobs:
       - name: Test the bumped tree
         if: steps.plan.outputs.phase == 'prepare'
         run: bash -c "$TEST_COMMAND"
+
+  release:
+    needs: test
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: write # the release commit, the tag and the GitHub release
+      actions: write # start the library's publish.yml
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require HEAD to be origin/main's current tip, on a local main
+        run: |
+          git checkout -q -B main "$GITHUB_SHA"
+          git fetch -q origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || { echo "::error::origin/main moved since this run was dispatched; dispatch again"; exit 1; }
+      - name: Require the harness revision to be a commit SHA
+        env:
+          HARNESS_SHA: ${{ job.workflow_sha }}
+        run: |
+          [[ "$HARNESS_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::job.workflow_sha is '$HARNESS_SHA', not a 40-character commit SHA"; exit 1; }
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .rx-release
+          persist-credentials: false
+      - name: Require the harness checkout to be that revision
+        env:
+          HARNESS_SHA: ${{ job.workflow_sha }}
+        run: |
+          test "$(git -C .rx-release rev-parse HEAD)" = "$HARNESS_SHA" || { echo "::error::the harness checkout is not $HARNESS_SHA"; exit 1; }
+          echo ".rx-release/" >> .git/info/exclude
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          package-manager-cache: false
+      # The plan from this job's own checkout; the test job's outputs are only compared with it.
+      - name: Choose the phase again
+        id: plan
+        env:
+          UPSTREAM_PHASE: ${{ needs.test.outputs.phase }}
+          UPSTREAM_TAG: ${{ needs.test.outputs.tag }}
+        run: |
+          case "$UPSTREAM_PHASE" in prepare|continue) ;; *) echo "::error::the test job's phase is '$UPSTREAM_PHASE'"; exit 1 ;; esac
+          case "$UPSTREAM_TAG" in yes|no) ;; *) echo "::error::the test job's tag is '$UPSTREAM_TAG'"; exit 1 ;; esac
+          out="$(node .rx-release/scripts/lib-release.mjs plan "$VERSION")"
+          phase="$(printf '%s\n' "$out" | sed -n 's/^phase=//p')"
+          tag="$(printf '%s\n' "$out" | sed -n 's/^tag=//p')"
+          [ "$phase" = "$UPSTREAM_PHASE" ] && [ "$tag" = "$UPSTREAM_TAG" ] || { echo "::error::this job's plan (phase=$phase tag=$tag) disagrees with the test job's (phase=$UPSTREAM_PHASE tag=$UPSTREAM_TAG)"; exit 1; }
+          echo "phase=$phase" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # prepare: the test job tested this bump. Across UTC midnight the CHANGELOG date can differ
+      # from the tested tree's, which is accepted.
       - name: Commit the release (GitHub signs it)
         if: steps.plan.outputs.phase == 'prepare'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git checkout -q -- .
           node .rx-release/scripts/lib-release.mjs bump "$VERSION"
           sha="$(node .rx-release/scripts/ci-commit.mjs "Release $VERSION")"
           echo "release commit: $sha"

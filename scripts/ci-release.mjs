@@ -19,7 +19,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareVersions, isVersion } from "./github-release.mjs";
+import { compareVersions, isVersion } from "./version.mjs";
+
+// Every lookup is bounded, so a stalled git or npm fails the plan instead of holding the release
+// workflow past its own deadline (the finish job polls this script for at most 10 minutes).
+const LOOKUP_MS = Number(process.env.CI_RELEASE_TIMEOUT_MS) || 60_000;
 
 /**
  * Why this run may not release, or null. A run dispatched on another branch, or at a commit that is
@@ -58,21 +62,25 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const [cmd, version = ""] = process.argv.slice(2);
     if (cmd !== "plan") throw new Error("usage: node scripts/ci-release.mjs plan <version>");
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", timeout: LOOKUP_MS }).trim();
     if (process.env.GITHUB_ACTIONS === "true") {
-      execFileSync("git", ["fetch", "-q", "origin", "main"], { cwd: root });
-      const originMain = execFileSync("git", ["rev-parse", "origin/main"], { cwd: root, encoding: "utf8" }).trim();
+      execFileSync("git", ["fetch", "-q", "origin", "main"], { cwd: root, timeout: LOOKUP_MS });
+      const originMain = execFileSync("git", ["rev-parse", "origin/main"], { cwd: root, encoding: "utf8", timeout: LOOKUP_MS }).trim();
       const problem = refProblem({ ref: process.env.GITHUB_REF, head, originMain });
       if (problem) throw new Error(problem);
     }
     let npmGitHead = null;
     try {
-      const out = execFileSync("npm", ["view", `${pkg.name}@${version}`, "gitHead", "--json"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      const out = execFileSync("npm", ["view", `${pkg.name}@${version}`, "gitHead", "--json"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: LOOKUP_MS }).trim();
       if (out) npmGitHead = JSON.parse(out);
     } catch (e) {
-      if (!/\bE404\b/.test(String(/** @type {any} */ (e)?.stderr ?? ""))) throw e;
+      // Only a completed npm that exited nonzero with E404 means "not listed". A timeout, a signal or
+      // a spawn error is a failure even when stderr already holds E404 from before the stall.
+      const err = /** @type {any} */ (e);
+      const completed = err?.code === undefined && err?.signal == null && typeof err?.status === "number" && err.status !== 0;
+      if (!completed || !/\bE404\b/.test(String(err?.stderr ?? ""))) throw e;
     }
-    const npmInHistory = typeof npmGitHead === "string" && /^[0-9a-f]{40}$/.test(npmGitHead) && spawnSync("git", ["merge-base", "--is-ancestor", npmGitHead, "HEAD"], { cwd: root }).status === 0;
+    const npmInHistory = typeof npmGitHead === "string" && /^[0-9a-f]{40}$/.test(npmGitHead) && spawnSync("git", ["merge-base", "--is-ancestor", npmGitHead, "HEAD"], { cwd: root, timeout: LOOKUP_MS }).status === 0;
     const phase = plan({ version, headVersion: pkg.version, hasUnreleased: /\n## Unreleased\n/.test(readFileSync(join(root, "CHANGELOG.md"), "utf8")), head, npmGitHead, npmInHistory });
     console.error(`ci-release: ${phase} ${pkg.name}@${version} at ${head.slice(0, 7)}`);
     console.log(`phase=${phase}`);

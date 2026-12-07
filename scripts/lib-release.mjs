@@ -15,15 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-
-export const isVersion = (/** @type {unknown} */ v) => typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v);
-/** @param {string} a @param {string} b */
-export function compareVersions(a, b) {
-  const x = a.split(".").map(Number);
-  const y = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
-  return 0;
-}
+import { compareVersions, isVersion } from "./version.mjs";
 
 const KEEP = /^## \[Unreleased\][ \t]*$/m;
 const PLAIN = /^## Unreleased[ \t]*$/m;

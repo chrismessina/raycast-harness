@@ -10,7 +10,17 @@ name: Release
 #   finish   the tag (through the API) and the GitHub release.
 # Re-running with the same version resumes from what the last run left. npmjs.com's trusted
 # publisher for this package names this repository and `release.yml`, and allows `npm publish`
-# (direct, not staged): the tests in the publish run are the gate. See CONTRIBUTING.
+# (direct, not staged): the tests in the check job are the gate. See CONTRIBUTING.
+#
+# No privileged job runs third-party code (docs/plans/2026-12-07-release-job-split.md):
+#   check   contents: read, no secrets. The only job that runs `npm ci`, the type-check, lint and
+#           tests. Chooses the phase and writes the release notes.
+#   commit  contents + actions: write. prepare only: bump, commit through the API, dispatch.
+#   upload  id-token: write. publish only: `npm publish --ignore-scripts` from its own checkout.
+#   finish  contents: write. The tag and the GitHub release, with the notes `check` wrote.
+# A privileged job runs only git, gh, the npm CLI and scripts that import Node built-ins alone. It
+# recomputes the plan from its own fresh checkout and fails if `check`'s output disagrees, and
+# upstream outputs reach shell only through `env:`.
 
 on:
   workflow_dispatch:
@@ -19,42 +29,45 @@ on:
         description: "The version to release (x.y.z); CHANGELOG.md must have a ## Unreleased section"
         required: true
 
-permissions:
-  contents: write # the release commit, the tag and the GitHub release
-  id-token: write # npm trusted publishing and provenance
-  actions: write # the prepare run dispatches the publish run
+permissions: {}
 
 concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  VERSION: ${{ inputs.version }}
+  GH_REPO: ${{ github.repository }}
+
 jobs:
-  release:
+  check:
     # Only from main: a dispatch on any other branch would test and upload code main never had.
     # scripts/ci-release.mjs also requires HEAD to be origin/main's current tip.
     if: github.ref == 'refs/heads/main'
     # macOS: rx reads Raycast.app's Info.plist with plutil, which exists only there.
     runs-on: macos-latest
-    env:
-      VERSION: ${{ inputs.version }}
-      GH_REPO: ${{ github.repository }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      phase: ${{ steps.plan.outputs.phase }}
     steps:
       # The commit this run was dispatched at (GITHUB_SHA), on a local `main` so the release check
-      # (which requires HEAD on main, with origin/main its ancestor) accepts it. No credentials are
-      # kept in .git/config, and GH_TOKEN reaches only the steps that call GitHub's API: npm ci and
-      # the test suite run third-party code. The repository is public, so fetches need no token.
-      - uses: actions/checkout@v5
+      # (which requires HEAD on main, with origin/main its ancestor) accepts it. The repository is
+      # public, so fetches need no token.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: git checkout -q -B main "$GITHUB_SHA"
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
           cache: npm
-      # Trusted publishing needs npm 11.5.1 or later; pinned so a release never meets a new npm.
-      - run: npm install -g npm@11.19.1
+      # Pinned so a release never meets a new npm.
+      - run: npm install -g --ignore-scripts npm@11.19.1
       - run: npm ci
       - name: Choose the phase
         id: plan
@@ -67,8 +80,67 @@ jobs:
       - name: Type-check, lint and test the bumped tree
         if: steps.plan.outputs.phase == 'prepare'
         run: npm run check
+
+      # publish
+      - name: Type-check, lint and test the release commit
+        if: steps.plan.outputs.phase == 'publish'
+        run: npm run check
+      - name: The full release check (state and CHANGELOG)
+        if: steps.plan.outputs.phase == 'publish'
+        run: node scripts/github-release.mjs --check
+
+      # publish and finish: the release body, from the CHANGELOG at the commit npm records (this
+      # run's commit for publish; npm's recorded gitHead for finish).
+      - name: Write the release notes
+        if: steps.plan.outputs.phase == 'publish' || steps.plan.outputs.phase == 'finish'
+        env:
+          PHASE: ${{ steps.plan.outputs.phase }}
+        run: |
+          if [ "$PHASE" = publish ]; then
+            commit="$GITHUB_SHA"
+          else
+            name="$(node -p 'require("./package.json").name')"
+            commit="$(npm view "$name@$VERSION" gitHead)"
+          fi
+          mkdir -p "$RUNNER_TEMP/notes"
+          node scripts/github-release.mjs --notes "$VERSION" "$commit" > "$RUNNER_TEMP/notes/notes.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.phase == 'publish' || steps.plan.outputs.phase == 'finish'
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes/notes.md
+          if-no-files-found: error
+
+  commit:
+    needs: check
+    if: needs.check.outputs.phase == 'prepare'
+    runs-on: macos-latest
+    permissions:
+      contents: write # the release commit
+      actions: write # dispatch the publish run
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git checkout -q -B main "$GITHUB_SHA"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: The plan again; it must say prepare
+        env:
+          UPSTREAM_PHASE: ${{ needs.check.outputs.phase }}
+        run: |
+          [ "$UPSTREAM_PHASE" = prepare ] || { echo "::error::check's phase is not prepare"; exit 1; }
+          phase="$(node scripts/ci-release.mjs plan "$VERSION" | sed -n 's/^phase=//p')"
+          [ "$phase" = prepare ] || { echo "::error::this job's plan says '$phase', but check's says prepare"; exit 1; }
+      - name: Bump the version
+        run: node scripts/bump.mjs "$VERSION"
       - name: Commit the release (GitHub signs it), then dispatch the publish run at it
-        if: steps.plan.outputs.phase == 'prepare'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -76,21 +148,112 @@ jobs:
           echo "release commit: $sha"
           gh workflow run release.yml --ref main -f version="$VERSION"
 
-      # publish
-      - name: Type-check, lint and test the release commit
-        if: steps.plan.outputs.phase == 'publish'
-        run: npm run check
-      # prepublishOnly re-runs the release check on this commit; RX_RELEASE=1 keeps postpublish
-      # from finishing, which the next step does with the tag made through the API.
+  upload:
+    needs: check
+    if: needs.check.outputs.phase == 'publish'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and provenance
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git checkout -q -B main "$GITHUB_SHA"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g --ignore-scripts npm@11.19.1
+      - name: The plan again; it must say publish
+        env:
+          UPSTREAM_PHASE: ${{ needs.check.outputs.phase }}
+        run: |
+          [ "$UPSTREAM_PHASE" = publish ] || { echo "::error::check's phase is not publish"; exit 1; }
+          phase="$(node scripts/ci-release.mjs plan "$VERSION" | sed -n 's/^phase=//p')"
+          [ "$phase" = publish ] || { echo "::error::this job's plan says '$phase', but check's says publish"; exit 1; }
+      - name: The release state, at upload time
+        run: node scripts/release-state.mjs
+      # --ignore-scripts skips prepublishOnly (the two steps above ran its checks here) and
+      # postpublish (the finish job replaces it). --loglevel verbose prints npm's trusted-publishing
+      # (oidc) steps, which otherwise fail silently and surface only as a 404. npm redacts tokens.
       - name: Upload to npm (trusted publishing)
-        if: steps.plan.outputs.phase == 'publish'
-        # --loglevel verbose prints npm's trusted-publishing (oidc) steps, which otherwise fail
-        # silently and surface only as a 404 on the upload. npm redacts the tokens.
-        run: RX_RELEASE=1 npm publish --loglevel verbose
+        run: |
+          case "$VERSION" in *-*) dist_tag=next ;; *) dist_tag=latest ;; esac
+          npm publish --ignore-scripts --registry https://registry.npmjs.org/ --access public --provenance --tag "$dist_tag" --loglevel verbose
 
-      # publish and finish
+  finish:
+    needs: [check, upload]
+    # check succeeded, and either upload succeeded or it was skipped because the plan said finish.
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.upload.result == 'success' || (needs.upload.result == 'skipped' && needs.check.outputs.phase == 'finish')) }} # us-english-ok
+    runs-on: macos-latest
+    # Backstop: the plan step polls for at most 10 minutes; nothing else here should take long.
+    timeout-minutes: 20
+    permissions:
+      contents: write # the tag and the GitHub release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git checkout -q -B main "$GITHUB_SHA"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # Two transitions from check's phase are allowed:
+      #   publish → finish  after upload succeeded; npm's gitHead must be this run's commit. A plan
+      #                     that still says publish means npm has not listed it yet: poll 10 min.
+      #   finish → finish   a recovery run; the planner requires npm's commit in HEAD's history.
+      - name: The plan again
+        env:
+          UPSTREAM_PHASE: ${{ needs.check.outputs.phase }}
+          UPLOAD_RESULT: ${{ needs.upload.result }}
+        run: |
+          # One absolute deadline: each call gets only the time left, so a stalled lookup cannot
+          # stretch the poll past 10 minutes.
+          deadline=$(( $(date +%s) + 600 ))
+          left() { echo $(( deadline - $(date +%s) )); }
+          # macOS runners have no GNU timeout; perl's alarm survives exec and kills the command.
+          bounded() { perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$(left)" "$@"; }
+          plan() {
+            [ "$(left)" -gt 0 ] || return 1
+            bounded node scripts/ci-release.mjs plan "$VERSION" | sed -n 's/^phase=//p'
+          }
+          if [ "$UPSTREAM_PHASE" = publish ] && [ "$UPLOAD_RESULT" = success ]; then
+            phase="$(plan)"
+            while [ "$phase" = publish ] && [ "$(left)" -gt 0 ]; do
+              wait=$(( $(left) < 15 ? $(left) : 15 ))
+              echo "npm does not list $VERSION yet; checking again in $wait s"
+              sleep "$wait"
+              phase="$(plan)"
+            done
+            [ "$phase" = finish ] || { echo "::error::this job's plan says '$phase' after the upload, not finish"; exit 1; }
+            name="$(node -p 'require("./package.json").name')"
+            [ "$(left)" -gt 0 ] || { echo "::error::the 10-minute deadline passed before npm's commit could be checked"; exit 1; }
+            recorded="$(bounded npm view "$name@$VERSION" gitHead)"
+            [ "$recorded" = "$GITHUB_SHA" ] || { echo "::error::npm recorded $VERSION from '$recorded', not this run's $GITHUB_SHA"; exit 1; }
+          elif [ "$UPSTREAM_PHASE" = finish ] && [ "$UPLOAD_RESULT" = skipped ]; then
+            phase="$(plan)"
+            [ "$phase" = finish ] || { echo "::error::this job's plan says '$phase', but check's says finish"; exit 1; }
+          else
+            echo "::error::check's phase '$UPSTREAM_PHASE' with upload '$UPLOAD_RESULT' is not a transition to finish"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes
       - name: Tag and create the GitHub release
-        if: steps.plan.outputs.phase == 'publish' || steps.plan.outputs.phase == 'finish'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/github-release.mjs "$VERSION" --ci
+        run: node scripts/github-release.mjs "$VERSION" --ci --notes-file "$RUNNER_TEMP/notes/notes.md"

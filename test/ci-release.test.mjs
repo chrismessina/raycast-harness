@@ -29,3 +29,47 @@ test("refProblem: only a run dispatched on main, at origin/main's current tip, m
   assert.match(String(refProblem({ ref: "refs/heads/main", head: HEAD, originMain: "b".repeat(40) })), /origin\/main is now bbbbbbb/);
   assert.match(String(refProblem({ ref: undefined, head: HEAD, originMain: HEAD })), /no ref/);
 });
+
+test("the plan CLI bounds its npm lookup: a stalled npm fails the plan instead of holding the release", async () => {
+  const { mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, realpathSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { spawnSync, execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ci-release-stall-")));
+  const src = join(fileURLToPath(import.meta.url), "..", "..", "scripts");
+  mkdirSync(join(dir, "scripts"));
+  for (const f of ["ci-release.mjs", "version.mjs"]) copyFileSync(join(src, f), join(dir, "scripts", f));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "stall-test", version: "1.3.0" }));
+  writeFileSync(join(dir, "CHANGELOG.md"), "# Changelog\n\n## 1.3.0\n\n- x\n");
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: dir });
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  // The second shim prints npm's not-found error first, then stalls: a timeout is still a failure,
+  // never "not listed", whatever stderr already holds.
+  for (const shim of ["#!/bin/sh\nsleep 20\nexit 1\n", "#!/bin/sh\necho 'npm error code E404' >&2\nsleep 20\nexit 1\n"]) {
+    writeFileSync(join(bin, "npm"), shim);
+    chmodSync(join(bin, "npm"), 0o755);
+    const started = Date.now();
+    const r = spawnSync(process.execPath, [join(dir, "scripts", "ci-release.mjs"), "plan", "1.3.0"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_ACTIONS: "", CI_RELEASE_TIMEOUT_MS: "500" },
+    });
+    const elapsed = Date.now() - started;
+    assert.notEqual(r.status, 0, `a timed-out lookup is a failure, never 'not listed' (${JSON.stringify(shim)})`);
+    assert.doesNotMatch(r.stdout, /phase=/);
+    assert.ok(elapsed < 10_000, `the plan returned after ${elapsed} ms`);
+  }
+  // The control: a completed npm that exits 1 with E404 still means "not listed", so the plan at the
+  // release commit is publish.
+  writeFileSync(join(bin, "npm"), "#!/bin/sh\necho 'npm error code E404' >&2\nexit 1\n");
+  const r = spawnSync(process.execPath, [join(dir, "scripts", "ci-release.mjs"), "plan", "1.3.0"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_ACTIONS: "", CI_RELEASE_TIMEOUT_MS: "500" },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^phase=publish$/m);
+});

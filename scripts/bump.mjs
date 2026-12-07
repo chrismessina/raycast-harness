@@ -13,7 +13,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareVersions, isVersion } from "./github-release.mjs";
+import { compareVersions, isVersion } from "./version.mjs";
 
 export const FILES = Object.freeze(["package.json", "package-lock.json", "docs/commands.md", "docs/guide.md", "CHANGELOG.md"]);
 

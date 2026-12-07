@@ -19,14 +19,19 @@
 // tag points at it; create the GitHub release. Every step checks before it acts, so a rerun
 // finishes from wherever the last attempt stopped. A tarball upload (`npm publish <file>.tgz`)
 // runs no package scripts and may record no gitHead, so it is unsupported.
+//
+// The release workflow's privileged `finish` job runs without `npm ci`, so the Markdown parser
+// (from node_modules) is imported only inside the parser call chain, and
+// `--notes-file <path>` hands `finish` notes written by the unprivileged `check` job: with it,
+// releaseNotes() never runs and nothing is loaded from node_modules. The state checks of `--check`
+// live in the dependency-free scripts/release-state.mjs, which the upload job runs on its own.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
+import { releaseState } from "./release-state.mjs";
+import { compareVersions, isVersion } from "./version.mjs";
 
 /** Group headings a version's section may use, in this order, and each item's character budget. */
 export const GROUPS = Object.freeze({ Breaking: 240, New: 160, Changed: 140, Fixed: 120 });
@@ -50,9 +55,10 @@ const end = (n) => /** @type {number} */ (n.position?.end.offset);
  * the version, through the node before the next heading of depth 1 or 2. A heading inside a code
  * block is code, so it neither starts nor ends a section.
  * @param {string} changelog @param {string} version
- * @returns {{ nodes: Node[], from: number, to: number }}
+ * @returns {Promise<{ nodes: Node[], from: number, to: number }>}
  */
-function section(changelog, version) {
+async function section(changelog, version) {
+  const [{ fromMarkdown }, { gfmFromMarkdown }, { gfm }] = await Promise.all([import("mdast-util-from-markdown"), import("mdast-util-gfm"), import("micromark-extension-gfm")]);
   const tree = fromMarkdown(changelog, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
   const at = tree.children.findIndex((n) => n.type === "heading" && n.depth === 2 && textOf(n).trim() === version);
   if (at === -1) throw new Error(`CHANGELOG.md has no "## ${version}" section`);
@@ -69,8 +75,8 @@ function section(changelog, version) {
  * line, since GitHub shows every line break in a release body.
  * @param {string} changelog @param {string} version @param {string} name the npm package name
  */
-export function releaseNotes(changelog, version, name) {
-  const { from, to } = section(changelog, version);
+export async function releaseNotes(changelog, version, name) {
+  const { from, to } = await section(changelog, version);
   return `${changelog.slice(from, to)}\n\nRun it: \`npx ${name}@${version} commands\`\n`;
 }
 
@@ -79,10 +85,10 @@ export function releaseNotes(changelog, version, name) {
  * summary paragraph (SUMMARY_BUDGET characters), then one list under each GROUPS heading, in that
  * order, none empty, each top-level item within its group's budget, and no reference link whose
  * definition the release notes would leave behind.
- * @param {string} changelog @param {string} version @returns {string[]}
+ * @param {string} changelog @param {string} version @returns {Promise<string[]>}
  */
-export function changelogProblems(changelog, version) {
-  const { nodes } = section(changelog, version);
+export async function changelogProblems(changelog, version) {
+  const { nodes } = await section(changelog, version);
   /** @type {string[]} */
   const problems = [];
   const order = Object.keys(GROUPS);
@@ -151,16 +157,6 @@ export function changelogProblems(changelog, version) {
   return problems;
 }
 
-/** An exact release version, `1.2.3`: never `v1.2.3`, `latest`, a range or a prerelease. @param {string} v */
-export const isVersion = (v) => /^\d+\.\d+\.\d+$/.test(v);
-
-/** Numeric order of release versions. @param {string} a @param {string} b */
-export function compareVersions(a, b) {
-  const na = a.split(".").map(Number);
-  const nb = b.split(".").map(Number);
-  return na[0] - nb[0] || na[1] - nb[1] || na[2] - nb[2];
-}
-
 const root = join(fileURLToPath(import.meta.url), "..", "..");
 /** @param {string} cmd @param {string[]} args @param {{ input?: string }} [o] */
 const run = (cmd, args, o = {}) => execFileSync(cmd, args, { cwd: root, encoding: "utf8", input: o.input, stdio: [o.input === undefined ? "inherit" : "pipe", "pipe", "pipe"] }).trim();
@@ -181,24 +177,15 @@ function remoteTag(tag) {
 /** @param {string} a @param {string} b */
 const isAncestor = (a, b) => attempt("git", ["merge-base", "--is-ancestor", a, b]).ok;
 
-function check() {
-  run("git", ["fetch", "-q", "origin", "main"]);
-  const head = run("git", ["rev-parse", "HEAD"]);
-  const pkg = JSON.parse(run("git", ["show", `${head}:package.json`]));
-  const tag = `v${pkg.version}`;
-  if (!isVersion(String(pkg.version))) throw new Error(`version ${pkg.version} is not a plain release version (1.2.3); this script cannot finish a prerelease`);
-  if (pkg.gitHead) throw new Error("package.json has a gitHead field; remove it, npm records the commit itself");
-  if (!isAncestor("origin/main", head)) throw new Error("origin/main has commits this checkout lacks; pull before releasing");
-  const remote = remoteTag(tag);
-  if (remote && remote !== head) throw new Error(`origin's tag ${tag} points at ${remote.slice(0, 7)}, not HEAD`);
-  const local = localTag(tag);
-  if (local && local !== head) throw new Error(`tag ${tag} points at ${local.slice(0, 7)}, not HEAD`);
-  const problems = changelogProblems(fileAt(head, "CHANGELOG.md"), pkg.version);
-  if (problems.length) throw new Error(`CHANGELOG.md's "## ${pkg.version}" section is not release-ready (CONTRIBUTING.md, Writing the CHANGELOG):\n  ${problems.join("\n  ")}`);
-  // Last, so a commit made while the fetch ran is caught: npm packs the tree as it is now.
-  if (run("git", ["branch", "--show-current"]) !== "main") throw new Error("HEAD is not on main");
-  if (run("git", ["status", "--porcelain"])) throw new Error("the working tree has uncommitted changes; commit the release first");
-  if (run("git", ["rev-parse", "HEAD"]) !== head) throw new Error("HEAD moved during the check; run it again");
+/** release-state.mjs's checks, plus HEAD's CHANGELOG section, before the final HEAD re-read. */
+async function check() {
+  const { tag } = await releaseState({
+    root,
+    during: async ({ head, pkg }) => {
+      const problems = await changelogProblems(fileAt(head, "CHANGELOG.md"), pkg.version);
+      if (problems.length) throw new Error(`CHANGELOG.md's "## ${pkg.version}" section is not release-ready (CONTRIBUTING.md, Writing the CHANGELOG):\n  ${problems.join("\n  ")}`);
+    },
+  });
   console.log(`github-release: ${tag} is ready to upload`);
 }
 
@@ -239,8 +226,11 @@ async function registryRecord(name, version, deadline) {
  * @param {string} [expected] the commit `npm run release` uploaded and CI passed; npm's gitHead must equal it
  * @param {boolean} [ci] the release workflow: it holds no signing key, so the tag is a lightweight
  *   ref created through the GitHub API on the (GitHub-signed) release commit, not a local signed tag
+ * @param {string} [notesFile] the release body, already written (the release workflow's check job
+ *   writes it from npm's commit's CHANGELOG); with it, releaseNotes() is never evaluated, so
+ *   nothing is loaded from node_modules
  */
-export async function finish(name, version, hook, waitMs = 60_000, expected, ci = false) {
+export async function finish(name, version, hook, waitMs = 60_000, expected, ci = false, notesFile) {
   const tag = `v${version}`;
   const record = await registryRecord(name, version, Date.now() + waitMs);
   if (!("gitHead" in record)) {
@@ -253,7 +243,8 @@ export async function finish(name, version, hook, waitMs = 60_000, expected, ci 
   if (expected && commit !== expected) throw new Error(`npm recorded ${version} from ${commit.slice(0, 7)}, but the release uploaded and tested ${expected.slice(0, 7)}; nothing was tagged`);
   if (!attempt("git", ["cat-file", "-e", `${commit}^{commit}`]).ok) throw new Error(`npm recorded commit ${commit.slice(0, 7)}, which this checkout does not have; fetch it`);
   // Everything that can fail without writing runs before the first write.
-  const notes = releaseNotes(fileAt(commit, "CHANGELOG.md"), version, name);
+  const notes = notesFile === undefined ? await releaseNotes(fileAt(commit, "CHANGELOG.md"), version, name) : readFileSync(notesFile, "utf8");
+  if (!notes.trim()) throw new Error(`the release notes${notesFile === undefined ? "" : ` in ${notesFile}`} are empty`);
   const versions = /** @type {string[]} */ ([].concat(JSON.parse(run("npm", ["view", name, "versions", "--json"]))));
   const latest = versions.filter(isVersion).sort(compareVersions).pop() === version;
 
@@ -281,6 +272,15 @@ export async function finish(name, version, hook, waitMs = 60_000, expected, ci 
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--check")) return check();
+  // `--notes <version> <commit>`: print the release body from that commit's CHANGELOG, for the
+  // release workflow's check job to hand to `finish --notes-file`. Reads only; never checks npm.
+  if (args[0] === "--notes") {
+    const [, version, commit] = args;
+    if (!isVersion(version) || !/^[0-9a-f]{40}$/.test(commit ?? "")) throw new Error("usage: node scripts/github-release.mjs --notes <version> <40-hex commit>");
+    const { name } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    process.stdout.write(await releaseNotes(fileAt(commit, "CHANGELOG.md"), version, name));
+    return;
+  }
   if (process.env.npm_config_dry_run === "true") {
     console.log("github-release: a dry run; nothing is tagged or released");
     return;
@@ -294,11 +294,15 @@ async function main() {
   }
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const name = (hook && process.env.npm_package_name) || pkg.name;
-  const version = args.find((a) => !a.startsWith("--")) ?? (hook ? process.env.npm_package_version : undefined);
-  if (!version || !isVersion(version)) throw new Error(`name the exact version to finish, such as 0.2.0${version ? ` (not "${version}")` : ""}: node scripts/github-release.mjs <version>`);
+  const at = args.indexOf("--notes-file");
+  const notesFile = at === -1 ? undefined : args[at + 1];
+  if (at !== -1 && (!notesFile || notesFile.startsWith("--"))) throw new Error("--notes-file needs a path: --notes-file <path>");
+  const positional = args.filter((a, i) => !a.startsWith("--") && !(at !== -1 && i === at + 1));
+  const version = positional[0] ?? (hook ? process.env.npm_package_version : undefined);
+  if (!version || !isVersion(version)) throw new Error(`name the exact version to finish, such as 0.2.0${version ? ` (not "${version}")` : ""}: node scripts/github-release.mjs <version> [--ci] [--notes-file <path>]`);
   const ci = args.includes("--ci");
   // A direct upload from CI can take minutes to be listed (0.6.0 took more than two).
-  await finish(name, version, hook, ci ? 600_000 : 60_000, undefined, ci);
+  await finish(name, version, hook, ci ? 600_000 : 60_000, undefined, ci, notesFile);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
