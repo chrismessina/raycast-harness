@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { changelogProblems, releaseNotes } from "../scripts/github-release.mjs";
+import { changelogProblems, notesAgreement, plainNotes, releaseNotes } from "../scripts/github-release.mjs";
 import { compareVersions, isVersion } from "../scripts/version.mjs";
 import { REPO } from "./helpers.mjs";
 
@@ -24,6 +24,36 @@ test("releaseNotes: no section, or an empty one, for the version is an error; a 
   await assert.rejects(() => releaseNotes("# Changelog\n\n```\n## 2.0.0\n```\n", "2.0.0", "p"), /no "## 2\.0\.0" section/);
   const fenced = "# Changelog\n\n## 1.0.0\n\n### New\n\n- An item:\n\n  ```md\n  ## example\n  ```\n\n## 0.9.0\n\n- old\n";
   assert.match(await releaseNotes(fenced, "1.0.0", "p"), /```md\n {2}## example\n {2}```\n\nRun it/);
+});
+
+test("plainNotes (no parser) writes exactly what releaseNotes writes: fences, tables, hard breaks, trailing spaces, CRLF, and every section of the shipped CHANGELOG", async () => {
+  const fenced = "# Changelog\n\n## 1.0.0\n\n### New\n\n- An item:\n\n  ```md\n  ## example\n  ```\n\n## 0.9.0\n\n- old\n";
+  const colZeroFence = "# Changelog\n\n## 1.0.0\n\n### New\n\n- x\n\n```\n## not a heading\n```\n\n## 0.9.0\n\n- old\n";
+  const trailing = "# Changelog\n\n## 1.2.3\n\n### Fixed\n\n- A fix.  \n\n## 1.2.2\n\n- old\n";
+  const closing = "# Changelog\n\n## 1.2.3 ##\n\n### Fixed\n\n- x\n";
+  /** @type {[string, string][]} */
+  const cases = [[CHANGELOG, "0.2.0"], [CHANGELOG.replace(/\n/g, "\r\n"), "0.2.0"], [fenced, "1.0.0"], [colZeroFence, "1.0.0"], [trailing, "1.2.3"], [closing, "1.2.3"]];
+  const shipped = readFileSync(join(REPO, "CHANGELOG.md"), "utf8");
+  for (const [, v] of shipped.matchAll(/^## (\d+\.\d+\.\d+)\s*$/gm)) cases.push([shipped, v]);
+  assert.ok(cases.length > 10, "the shipped CHANGELOG's sections are part of the comparison");
+  for (const [log, v] of cases) assert.equal(plainNotes(log, v, "p"), await releaseNotes(log, v, "p"), `## ${v}`);
+  assert.throws(() => plainNotes(CHANGELOG, "0.3.0", "x"), /no "## 0\.3\.0" section/);
+  assert.throws(() => plainNotes("# Changelog\n\n## 0.3.0\n\n## 0.2.0\n\n- x\n", "0.3.0", "x"), /is empty/);
+  assert.throws(() => plainNotes("# Changelog\n\n```\n## 2.0.0\n```\n", "2.0.0", "p"), /no "## 2\.0\.0" section/);
+});
+
+test("changelogProblems: a section whose plain-text boundaries disagree with the parser's is refused before the upload, since finish writes the notes without the parser", async () => {
+  // A setext heading ends the section for the parser but not for a line-based reader.
+  const setext = "# Changelog\n\n## 1.0.0\n\n### Fixed\n\n- x\n\nSurprise\n--------\n\n- y\n";
+  assert.ok((await changelogProblems(setext, "1.0.0")).some((p) => /plain-text reading of the section differs/.test(p)));
+  assert.ok(!(await changelogProblems(CHANGELOG, "0.2.0")).some((p) => /plain-text reading/.test(p)));
+});
+
+test("notesAgreement: a recovery run checks the section at npm's older commit, which may predate the agreement rule; only the readings matter, not the newer budgets", async () => {
+  const setext = "# Changelog\n\n## 1.0.0\n\n### Fixed\n\n- x\n\nSurprise\n--------\n\n- y\n";
+  assert.match(String(await notesAgreement(setext, "1.0.0")), /plain-text reading of the section differs/);
+  // An old-style section that breaks today's budgets but reads the same both ways is fine.
+  assert.equal(await notesAgreement("# Changelog\n\n## 0.1.0\n\n- An ungrouped,\n  wrapped item.\n", "0.1.0"), null);
 });
 
 test("changelogProblems: a grouped, unwrapped section within its budgets has none, tables and hard breaks included", async () => {

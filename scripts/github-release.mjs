@@ -21,10 +21,11 @@
 // runs no package scripts and may record no gitHead, so it is unsupported.
 //
 // The release workflow's privileged `finish` job runs without `npm ci`, so the Markdown parser
-// (from node_modules) is imported only inside the parser call chain, and
-// `--notes-file <path>` hands `finish` notes written by the unprivileged `check` job: with it,
-// releaseNotes() never runs and nothing is loaded from node_modules. The state checks of `--check`
-// live in the dependency-free scripts/release-state.mjs, which the upload job runs on its own.
+// (from node_modules) is imported only inside the parser call chain, and `finish` writes the notes
+// with plainNotes(), a line-based reading that needs no parser. changelogProblems(), run by
+// `--check` before every upload, refuses a section where that reading differs from the parser's.
+// The state checks of `--check` live in the dependency-free scripts/release-state.mjs, which the
+// upload job runs on its own.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -77,19 +78,96 @@ async function section(changelog, version) {
  */
 export async function releaseNotes(changelog, version, name) {
   const { from, to } = await section(changelog, version);
-  return `${changelog.slice(from, to)}\n\nRun it: \`npx ${name}@${version} commands\`\n`;
+  return `${changelog.slice(from, to)}${runLine(name, version)}`;
+}
+
+/** @param {string} name @param {string} version */
+const runLine = (name, version) => `\n\nRun it: \`npx ${name}@${version} commands\`\n`;
+
+/**
+ * A version's CHANGELOG section read line by line, without the Markdown parser, so the release
+ * workflow's privileged finish job (no node_modules) can write the notes itself instead of taking
+ * them from an unprivileged job. From the line after the first ATX `## <version>` heading outside a
+ * code fence, to the next ATX level-1 or level-2 heading outside a fence, without the blank lines at
+ * either end. It covers only ATX headings and backtick or tilde fences; changelogProblems() refuses
+ * any section where this reading differs from section()'s, so the two agree on every release.
+ * @param {string} changelog @param {string} version @returns {string}
+ */
+function plainSection(changelog, version) {
+  const lines = changelog.split("\n").map((l) => l.replace(/\r$/, ""));
+  const raw = changelog.split("\n");
+  const versionHeading = new RegExp(`^ {0,3}##[ \\t]+${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[ \\t]+#+)?[ \\t]*$`);
+  const boundary = /^ {0,3}#{1,2}(?:[ \t]|$)/;
+  /** @type {{ char: string, length: number } | null} */
+  let fence = null;
+  let from = -1;
+  let to = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(lines[i]);
+    if (fence) {
+      if (open && open[1][0] === fence.char && open[1].length >= fence.length && lines[i].trim() === open[1]) fence = null;
+      continue;
+    }
+    if (open) {
+      fence = { char: open[1][0], length: open[1].length };
+      continue;
+    }
+    if (from === -1) {
+      if (versionHeading.test(lines[i])) from = i + 1;
+    } else if (boundary.test(lines[i])) {
+      to = i;
+      break;
+    }
+  }
+  if (from === -1) throw new Error(`CHANGELOG.md has no "## ${version}" section`);
+  let a = from;
+  let b = to;
+  while (a < b && !lines[a].trim()) a++;
+  while (b > a && !lines[b - 1].trim()) b--;
+  if (a === b) throw new Error(`CHANGELOG.md's "## ${version}" section is empty`);
+  // The section's own line endings stay as they are, except after its last line.
+  return raw.slice(a, b).join("\n").replace(/\r$/, "");
+}
+
+/**
+ * Whether plainSection() reads `version`'s section exactly as the parser does: the problem, or null.
+ * changelogProblems() includes it, and the release workflow's check job runs it alone (`--check-notes`)
+ * against npm's recorded commit before a recovery run's finish, since an older commit's CHANGELOG may
+ * predate this rule.
+ * @param {string} changelog @param {string} version @returns {Promise<string | null>}
+ */
+export async function notesAgreement(changelog, version) {
+  const { from, to } = await section(changelog, version);
+  let plain = null;
+  try {
+    plain = plainSection(changelog, version);
+  } catch {
+    // A section the parser finds and the line reader does not: a disagreement.
+  }
+  return plain === changelog.slice(from, to) ? null : "the plain-text reading of the section differs from the Markdown parser's (a setext heading, an HTML block with a heading-like line, or an unusual fence); the release notes are written without the parser, so use ATX headings and backtick or tilde fences";
+}
+
+/**
+ * releaseNotes() without the Markdown parser: what the release workflow's finish job releases.
+ * @param {string} changelog @param {string} version @param {string} name the npm package name
+ */
+export function plainNotes(changelog, version, name) {
+  return `${plainSection(changelog, version)}${runLine(name, version)}`;
 }
 
 /**
  * What keeps a version's CHANGELOG section from being skimmable or self-contained: at most one
  * summary paragraph (SUMMARY_BUDGET characters), then one list under each GROUPS heading, in that
  * order, none empty, each top-level item within its group's budget, and no reference link whose
- * definition the release notes would leave behind.
+ * definition the release notes would leave behind. Also: the section as plainSection() reads it,
+ * which is what the release workflow's finish job releases, must be the parser's byte for byte.
  * @param {string} changelog @param {string} version @returns {Promise<string[]>}
  */
 export async function changelogProblems(changelog, version) {
   const { nodes } = await section(changelog, version);
+  const agreement = await notesAgreement(changelog, version);
   /** @type {string[]} */
+  const disagreement = agreement ? [agreement] : [];
   const problems = [];
   const order = Object.keys(GROUPS);
   const source = (/** @type {Node} */ n) => changelog.slice(start(n), end(n));
@@ -154,7 +232,7 @@ export async function changelogProblems(changelog, version) {
     else if (summaries === 1 && source(n).length > SUMMARY_BUDGET) problems.push(`the summary is ${source(n).length} characters; the budget is ${SUMMARY_BUDGET}`);
   }
   closeGroup();
-  return problems;
+  return [...disagreement, ...problems];
 }
 
 const root = join(fileURLToPath(import.meta.url), "..", "..");
@@ -226,11 +304,8 @@ async function registryRecord(name, version, deadline) {
  * @param {string} [expected] the commit `npm run release` uploaded and CI passed; npm's gitHead must equal it
  * @param {boolean} [ci] the release workflow: it holds no signing key, so the tag is a lightweight
  *   ref created through the GitHub API on the (GitHub-signed) release commit, not a local signed tag
- * @param {string} [notesFile] the release body, already written (the release workflow's check job
- *   writes it from npm's commit's CHANGELOG); with it, releaseNotes() is never evaluated, so
- *   nothing is loaded from node_modules
  */
-export async function finish(name, version, hook, waitMs = 60_000, expected, ci = false, notesFile) {
+export async function finish(name, version, hook, waitMs = 60_000, expected, ci = false) {
   const tag = `v${version}`;
   const record = await registryRecord(name, version, Date.now() + waitMs);
   if (!("gitHead" in record)) {
@@ -243,8 +318,10 @@ export async function finish(name, version, hook, waitMs = 60_000, expected, ci 
   if (expected && commit !== expected) throw new Error(`npm recorded ${version} from ${commit.slice(0, 7)}, but the release uploaded and tested ${expected.slice(0, 7)}; nothing was tagged`);
   if (!attempt("git", ["cat-file", "-e", `${commit}^{commit}`]).ok) throw new Error(`npm recorded commit ${commit.slice(0, 7)}, which this checkout does not have; fetch it`);
   // Everything that can fail without writing runs before the first write.
-  const notes = notesFile === undefined ? await releaseNotes(fileAt(commit, "CHANGELOG.md"), version, name) : readFileSync(notesFile, "utf8");
-  if (!notes.trim()) throw new Error(`the release notes${notesFile === undefined ? "" : ` in ${notesFile}`} are empty`);
+  // Written here from npm's commit, without the Markdown parser, so finish loads nothing from
+  // node_modules and takes no notes from another job. changelogProblems() made sure, before the
+  // upload, that this reading equals the parser's.
+  const notes = plainNotes(fileAt(commit, "CHANGELOG.md"), version, name);
   const versions = /** @type {string[]} */ ([].concat(JSON.parse(run("npm", ["view", name, "versions", "--json"]))));
   const latest = versions.filter(isVersion).sort(compareVersions).pop() === version;
 
@@ -272,13 +349,14 @@ export async function finish(name, version, hook, waitMs = 60_000, expected, ci 
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--check")) return check();
-  // `--notes <version> <commit>`: print the release body from that commit's CHANGELOG, for the
-  // release workflow's check job to hand to `finish --notes-file`. Reads only; never checks npm.
-  if (args[0] === "--notes") {
+  // `--check-notes <version> <commit>`: the release workflow's check job, on a recovery run, before
+  // finish writes notes from that commit without the parser. Reads only.
+  if (args[0] === "--check-notes") {
     const [, version, commit] = args;
-    if (!isVersion(version) || !/^[0-9a-f]{40}$/.test(commit ?? "")) throw new Error("usage: node scripts/github-release.mjs --notes <version> <40-hex commit>");
-    const { name } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    process.stdout.write(await releaseNotes(fileAt(commit, "CHANGELOG.md"), version, name));
+    if (!isVersion(version) || !/^[0-9a-f]{40}$/.test(commit ?? "")) throw new Error("usage: node scripts/github-release.mjs --check-notes <version> <40-hex commit>");
+    const problem = await notesAgreement(fileAt(commit, "CHANGELOG.md"), version);
+    if (problem) throw new Error(`CHANGELOG.md at ${commit.slice(0, 7)}: ${problem}. Finish this version by hand: node scripts/github-release.mjs ${version}`);
+    console.log(`github-release: ${version}'s section at ${commit.slice(0, 7)} reads the same with and without the parser`);
     return;
   }
   if (process.env.npm_config_dry_run === "true") {
@@ -294,15 +372,12 @@ async function main() {
   }
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const name = (hook && process.env.npm_package_name) || pkg.name;
-  const at = args.indexOf("--notes-file");
-  const notesFile = at === -1 ? undefined : args[at + 1];
-  if (at !== -1 && (!notesFile || notesFile.startsWith("--"))) throw new Error("--notes-file needs a path: --notes-file <path>");
-  const positional = args.filter((a, i) => !a.startsWith("--") && !(at !== -1 && i === at + 1));
+  const positional = args.filter((a) => !a.startsWith("--"));
   const version = positional[0] ?? (hook ? process.env.npm_package_version : undefined);
-  if (!version || !isVersion(version)) throw new Error(`name the exact version to finish, such as 0.2.0${version ? ` (not "${version}")` : ""}: node scripts/github-release.mjs <version> [--ci] [--notes-file <path>]`);
+  if (!version || !isVersion(version)) throw new Error(`name the exact version to finish, such as 0.2.0${version ? ` (not "${version}")` : ""}: node scripts/github-release.mjs <version> [--ci]`);
   const ci = args.includes("--ci");
   // A direct upload from CI can take minutes to be listed (0.6.0 took more than two).
-  await finish(name, version, hook, ci ? 600_000 : 60_000, undefined, ci, notesFile);
+  await finish(name, version, hook, ci ? 600_000 : 60_000, undefined, ci);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -14,10 +14,10 @@ name: Release
 #
 # No privileged job runs third-party code (docs/plans/2026-12-07-release-job-split.md):
 #   check   contents: read, no secrets. The only job that runs `npm ci`, the type-check, lint and
-#           tests. Chooses the phase and writes the release notes.
+#           tests. Chooses the phase.
 #   commit  contents + actions: write. prepare only: bump, commit through the API, dispatch.
 #   upload  id-token: write. publish only: `npm publish --ignore-scripts` from its own checkout.
-#   finish  contents: write. The tag and the GitHub release, with the notes `check` wrote.
+#   finish  contents: write. The tag and the GitHub release, with notes it writes itself.
 # A privileged job runs only git, gh, the npm CLI and scripts that import Node built-ins alone. It
 # recomputes the plan from its own fresh checkout and fails if `check`'s output disagrees, and
 # upstream outputs reach shell only through `env:`.
@@ -89,27 +89,16 @@ jobs:
         if: steps.plan.outputs.phase == 'publish'
         run: node scripts/github-release.mjs --check
 
-      # publish and finish: the release body, from the CHANGELOG at the commit npm records (this
-      # run's commit for publish; npm's recorded gitHead for finish).
-      - name: Write the release notes
-        if: steps.plan.outputs.phase == 'publish' || steps.plan.outputs.phase == 'finish'
-        env:
-          PHASE: ${{ steps.plan.outputs.phase }}
+      # finish (a recovery run): npm's commit may predate the rule that the line-based reading of
+      # the section, which the finish job releases, matches the parser's. Check it here, where the
+      # parser is installed; nothing is handed on.
+      - name: The notes check at npm's commit
+        if: steps.plan.outputs.phase == 'finish'
         run: |
-          if [ "$PHASE" = publish ]; then
-            commit="$GITHUB_SHA"
-          else
-            name="$(node -p 'require("./package.json").name')"
-            commit="$(npm view "$name@$VERSION" gitHead)"
-          fi
-          mkdir -p "$RUNNER_TEMP/notes"
-          node scripts/github-release.mjs --notes "$VERSION" "$commit" > "$RUNNER_TEMP/notes/notes.md"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.phase == 'publish' || steps.plan.outputs.phase == 'finish'
-        with:
-          name: notes
-          path: ${{ runner.temp }}/notes/notes.md
-          if-no-files-found: error
+          name="$(node -p 'require("./package.json").name')"
+          commit="$(npm view "$name@$VERSION" gitHead)"
+          node scripts/github-release.mjs --check-notes "$VERSION" "$commit"
+
 
   commit:
     needs: check
@@ -249,11 +238,10 @@ jobs:
             echo "::error::check's phase '$UPSTREAM_PHASE' with upload '$UPLOAD_RESULT' is not a transition to finish"
             exit 1
           fi
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: notes
-          path: ${{ runner.temp }}/notes
+      # The notes are written here, from the CHANGELOG at npm's recorded commit, without the Markdown
+      # parser: no other job's output becomes the release body. check's `--check` made sure the
+      # parser and the line-based reading agree on this section.
       - name: Tag and create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/github-release.mjs "$VERSION" --ci --notes-file "$RUNNER_TEMP/notes/notes.md"
+        run: node scripts/github-release.mjs "$VERSION" --ci

@@ -70,27 +70,31 @@ hold, and a run stops at its first failure:
    (OIDC). No token is stored anywhere, and the version's provenance names this
    commit.
 3. **Finish.** This phase runs once npm lists the version from that commit.
-   `node scripts/github-release.mjs <version> --ci --notes-file <notes>` creates
-   the tag through the API (a lightweight tag on the GitHub-signed commit) and
-   the GitHub release.
+   `node scripts/github-release.mjs <version> --ci` creates the tag through the
+   API (a lightweight tag on the GitHub-signed commit) and the GitHub release.
+   It writes the notes itself, from the CHANGELOG at npm's recorded commit, with
+   a line-based reading that needs no Markdown parser. The release check refuses
+   a section where that reading differs from the parser's. On a recovery run,
+   `check` runs `github-release.mjs --check-notes` against npm's recorded
+   commit, which may be older, so finish never releases a section that wasn't
+   checked.
 
 The run is split into jobs so that no job holding write access or an OIDC token
 runs third-party code:
 
 - **`check`** (read-only, no secrets) is the only job that runs `npm ci`, the
-  type-check, lint and tests. It chooses the phase and writes the release notes
-  (`github-release.mjs --notes`) from the CHANGELOG at the commit npm records.
+  type-check, lint and tests. It chooses the phase.
 - **`commit`** (prepare) bumps, commits through the API and dispatches.
 - **`upload`** (publish) runs `scripts/release-state.mjs`, the release check
   without the CHANGELOG part, then `npm publish --ignore-scripts` from its own
   checkout. `--ignore-scripts` skips `prepublishOnly`, whose checks ran just
   before, and `postpublish`, which `finish` replaces.
-- **`finish`** creates the tag and the GitHub release with `check`'s notes.
+- **`finish`** creates the tag and the GitHub release, with notes it writes.
 
 Each privileged job uses a fresh checkout with no `npm ci`, so it runs only git,
 gh, the npm CLI and scripts that import Node built-ins alone
 (`release-state.mjs`, `version.mjs`, `ci-release.mjs`, `bump.mjs`,
-`ci-commit.mjs`, and `github-release.mjs` given `--notes-file`). It
+`ci-commit.mjs`, and `github-release.mjs`'s finish). It
 recomputes the plan and fails if `check`'s disagrees. `finish` allows two
 transitions: publish to finish after the upload, polling npm for up to ten
 minutes until it lists the version from this run's commit, and finish to

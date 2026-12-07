@@ -88,6 +88,12 @@ test("policy: each rule catches its violation, and a job with no declared permis
 test("the release workflows split as designed: one unprivileged job runs npm ci; the finish job's condition is verbatim", () => {
   const rx = load("release.yml");
   assert.deepEqual(Object.keys(rx.jobs), ["check", "commit", "upload", "finish"]);
+  // A recovery run's finish writes notes from npm's (possibly older) commit without the parser, so
+  // the unprivileged check job verifies that commit's section reads the same both ways first.
+  const notesCheck = rx.jobs.check.steps.filter((/** @type {any} */ s) => typeof s.run === "string" && s.run.includes("--check-notes"));
+  assert.equal(notesCheck.length, 1);
+  assert.equal(notesCheck[0].if, "steps.plan.outputs.phase == 'finish'");
+  assert.ok(!rx.jobs.finish.steps.some((/** @type {any} */ s) => typeof s.uses === "string" && s.uses.startsWith("actions/download-artifact@")), "finish takes no artifact");
   assert.deepEqual(rx.permissions, {});
   assert.deepEqual(rx.jobs.check.permissions, { contents: "read" });
   assert.deepEqual(rx.jobs.commit.permissions, { contents: "write", actions: "write" });

@@ -25,7 +25,7 @@
 
    Only our own parser ever reads `dist.tar`, so no other tar reader's recovery behavior matters. npm then packs `dist/` by the trusted `files` rules.
 
-**Residual, accepted.** A compromised dependency can still poison the compiled code in `dist/`, or the release notes. That was true before trusted publishing too. The rules remove its access to credentials, shell execution in privileged jobs, the manifest, the registry, the dist-tag and release authorization. They do not remove its influence on the code it compiled.
+**Residual, accepted.** A compromised dependency can still poison the compiled code in `dist/`. That was true before trusted publishing too. The rules remove its access to credentials, shell execution in privileged jobs, the manifest, the registry, the dist-tag and release authorization. They do not remove its influence on the code it compiled.
 
 ## 1. Library `publish.yml` (logger, kit, downloader, faker)
 
@@ -91,15 +91,14 @@ rx has no build step: its `files` are tracked source. So its upload needs no art
       - `HEAD` unmoved.
     - `github-release.mjs --check` keeps its full local contract: it calls `release-state.mjs` and adds `changelogProblems`, which needs the Markdown parser.
     - In CI, the privileged jobs run only `release-state.mjs`. The `check` job runs both.
-  - `github-release.mjs` imports its Markdown parser lazily, inside the parser call chain, with each call awaited. `finish` takes a `notesFile` option, and with it `releaseNotes` is never evaluated. So `finish` with a notes file loads nothing from `node_modules`.
+  - `github-release.mjs` imports its Markdown parser lazily, inside the parser call chain, with each call awaited. `finish` writes the notes with `plainNotes`, a line-based reading of the section that needs no parser, so it loads nothing from `node_modules`. `changelogProblems`, which `--check` runs before every upload, refuses a section where that reading differs from the parser's. An earlier version passed the notes from `check` as an artifact and validated them in `finish`. Codex showed the validator could accept a different span, so the artifact was removed instead of patched.
 - **job `check`** (`contents: read`):
   - checkout with no credentials, on local `main`;
   - setup-node, the pinned npm, and `npm ci`;
   - the plan, as output `phase`;
   - `prepare`: bump, then `npm run check`;
   - `publish`: `npm run check`, then `github-release.mjs --check`;
-  - `publish` and `finish`: write `notes.md`. It comes from the CHANGELOG at `GITHUB_SHA` for `publish`, and at the commit npm recorded for `finish`;
-  - upload artifact `notes`.
+  - `finish` (a recovery run): `github-release.mjs --check-notes <version> <npm's gitHead>`. npm's commit can predate the agreement rule, so its section is checked here, where the parser is installed.
 - **job `commit`** (`needs: check`; `if: needs.check.outputs.phase == 'prepare'`; `contents: write`, `actions: write`):
   - a fresh checkout with no credentials;
   - setup-node with caching off;
@@ -123,8 +122,7 @@ rx has no build step: its `files` are tracked source. So its upload needs no art
   - the plan again. Two transitions from `check`'s output are allowed:
     - `publish → finish`, after `upload` succeeded. npm's recorded `gitHead` must equal this run's `GITHUB_SHA`, the commit `upload` packed. If the fresh plan still says `publish`, npm hasn't listed the version yet, so the job polls `npm view` for up to 10 minutes before failing.
     - `finish → finish`, a recovery run. The planner's existing rule applies (`ci-release.mjs:43`): npm's recorded commit must be an ancestor of `HEAD`. The tag, notes and conflicting-tag checks all use that recorded commit, not `HEAD`;
-  - download `notes.md`;
-  - `node scripts/github-release.mjs <version> --ci --notes-file "$RUNNER_TEMP/notes/notes.md"`.
+  - `node scripts/github-release.mjs <version> --ci`. It writes the notes itself, from the CHANGELOG at npm's recorded commit.
 
 ## Recovery
 
@@ -141,7 +139,7 @@ rx has no build step: its `files` are tracked source. So its upload needs no art
 ## Tests and proof
 
 - Unit-test the `version.mjs` move.
-- Run `release-state.mjs`, and `finish` with a notes file, with `node_modules` hidden.
+- Run `release-state.mjs` and `finish` with `node_modules` hidden.
 - `dist-archive.mjs` tests, each written red first, using hand-built archives with:
   - a bad checksum;
   - a non-empty `linkname`;

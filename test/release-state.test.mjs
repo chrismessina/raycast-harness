@@ -1,8 +1,8 @@
 // The privileged release jobs run without `npm ci`, so what they run must load nothing from
 // node_modules: scripts/release-state.mjs (the upload job), and scripts/github-release.mjs's
-// `finish` given `--notes-file` (the finish job). Each runs here from a copy of scripts/ in a temp
-// directory with no node_modules above it and NODE_PATH empty. The same copy's `--check`, and
-// `finish` without a notes file, fail to find the Markdown parser: proof that it really is hidden.
+// `finish` (the finish job). Each runs here from a copy of scripts/ in a temp directory with no
+// node_modules above it and NODE_PATH empty. The same copy's `--check` fails to find the Markdown
+// parser: proof that it really is hidden.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -87,7 +87,7 @@ case "$me $*" in
 esac
 `;
 
-test("finish with --notes-file runs with node_modules hidden and releases exactly the file's notes; without it the same copy cannot find the parser", () => {
+test("finish runs with node_modules hidden: it writes the notes itself from npm's commit's CHANGELOG, with no parser and no notes from another job", () => {
   const { dir, repo } = hiddenCopy();
   try {
     const bin = join(dir, "bin");
@@ -96,28 +96,14 @@ test("finish with --notes-file runs with node_modules hidden and releases exactl
     chmodSync(join(bin, "fake"), 0o755);
     for (const t of ["npm", "git", "gh"]) symlinkSync(join(bin, "fake"), join(bin, t));
     writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "@t/pkg", version: "9.9.9" }) + "\n");
-    const notes = join(dir, "notes.md");
-    writeFileSync(notes, "### Fixed\n\n- From the check job.\n\nRun it: `npx @t/pkg@9.9.9 commands`\n");
     const log = join(dir, "calls.log");
     const out = join(dir, "released.md");
-    /** @param {string[]} args */
-    const run = (args) => spawnSync(process.execPath, [join(repo, "scripts", "github-release.mjs"), ...args], { cwd: repo, encoding: "utf8", env: { ...env(dir), PATH: bin, LOG: log, NOTES_OUT: out } });
-
-    // --notes-file before the version: the path is never mistaken for it.
-    let r = run(["--notes-file", notes, "9.9.9", "--ci"]);
+    const r = spawnSync(process.execPath, [join(repo, "scripts", "github-release.mjs"), "9.9.9", "--ci"], { cwd: repo, encoding: "utf8", env: { ...env(dir), PATH: bin, LOG: log, NOTES_OUT: out } });
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(readFileSync(out, "utf8"), readFileSync(notes, "utf8"));
+    assert.equal(readFileSync(out, "utf8"), "### Fixed\n\n- x\n\nRun it: `npx @t/pkg@9.9.9 commands`\n");
     const calls = readFileSync(log, "utf8");
-    assert.doesNotMatch(calls, /^git show/m, "the CHANGELOG is never read when the notes are given");
+    assert.match(calls, /^git show a1a1\S*:CHANGELOG\.md/m, "the notes come from npm's commit");
     assert.match(calls, /^gh api repos\/\{owner\}\/\{repo\}\/git\/refs -f ref=refs\/tags\/v9\.9\.9 -f sha=a1a1/m);
-
-    r = run(["9.9.9", "--ci"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, PARSER_MISSING);
-
-    r = run(["9.9.9", "--ci", "--notes-file"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /--notes-file needs a path/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
