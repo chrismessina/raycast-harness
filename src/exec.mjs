@@ -1,5 +1,7 @@
 // Child processes run through execFile with argument arrays: no shell, no word splitting, no
-// aliases. `ls`, `grep`, `find` and `sed` are never run; use Node.
+// aliases. `ls`, `grep`, `find` and `sed` are never run; use Node. The one documented exception is
+// `rx mcp`'s metadata probe (src/mcp/probe.mjs), which runs `ls` with exact arguments because Node
+// has no API for ACLs, extended attributes or file flags.
 
 import { execFile } from "node:child_process";
 import { RxError } from "./errors.mjs";

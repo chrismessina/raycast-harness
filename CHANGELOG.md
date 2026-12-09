@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Claude Code sessions in a Raycast extension can now start without every MCP server you have connected.
+
+### New
+
+- `rx mcp`: keeps your own list of MCP servers to switch off and writes it as `deniedMcpServers` into each extension's `.claude/settings.local.json`.
+
 ## 0.6.1
 
 rx is now released from GitHub Actions, so each version on npm carries provenance tying it to its source commit and build.
