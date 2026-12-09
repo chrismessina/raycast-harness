@@ -7,7 +7,8 @@ import { closeSync, constants, fchmodSync, fchownSync, fstatSync, fsyncSync, lst
 import { basename, join } from "node:path";
 import { ignoredPredicate } from "../preflight/gitignore.mjs";
 import { isObject } from "../util.mjs";
-import { syncDir } from "./list.mjs";
+import { McpConfigError, syncDir } from "./list.mjs";
+import { BackupError, writeBackup } from "./backup.mjs";
 import { belongsTo } from "./extension.mjs";
 import { esc } from "./names.mjs";
 import { probeMetadata } from "./probe.mjs";
@@ -33,9 +34,11 @@ export const SETTINGS_REL = ".claude/settings.local.json";
  * @typedef {{ name: string, dev: number, ino: number }} LeftoverTemp
  *   rx's temp file left inside a `.claude` directory that was moved away while rx worked: its
  *   basename, and the moved directory's dev and ino.
- * @typedef {{ write: WriteOutcome, detail: string, verify: VerifyOutcome | null, verifyDetail: string | null, leftoverTemp?: LeftoverTemp | null }} CommitResult
+ * @typedef {{ write: WriteOutcome, detail: string, verify: VerifyOutcome | null, verifyDetail: string | null, leftoverTemp?: LeftoverTemp | null, backup?: string | null, pruneWarning?: string | null, leftoverBackup?: string | null }} CommitResult
  *   `verify` is null when nothing reached the file (write-refused, write-error). `leftoverTemp` is
- *   set when cleanup could not reach the temp file.
+ *   set when cleanup could not reach the temp file. `backup` is the backup of the original file
+ *   (null for a new file, or when the backup failed and nothing was written); `pruneWarning` is a
+ *   retention failure, which never blocks.
  */
 
 const uid = () => (typeof process.getuid === "function" ? process.getuid() : -1);
@@ -70,6 +73,13 @@ function readNoFollow(file) {
  * @returns {Promise<Inspection>}
  */
 export async function inspectProject(path, o = {}) {
+  const ins = await inspect(path, o);
+  hooks.afterInspect?.(ins);
+  return ins;
+}
+
+/** @param {string} path @param {{ platform?: NodeJS.Platform }} o @returns {Promise<Inspection>} */
+async function inspect(path, o) {
   const dir = join(path, ".claude");
   const file = join(dir, "settings.local.json");
   /** @type {Inspection} */
@@ -234,11 +244,13 @@ export async function gitignoreGate(path) {
   }
 }
 
-/** Test seams. @type {{ beforeCommit: ((ins: Inspection) => void) | null, beforeCompare: ((ins: Inspection) => void) | null, syncDir: ((ins: Inspection) => void) | null }} */
-const hooks = { beforeCommit: null, beforeCompare: null, syncDir: null };
+/** Test seams. @type {{ afterInspect: ((ins: Inspection) => void) | null, beforeBackup: ((ins: Inspection) => void) | null, beforeCommit: ((ins: Inspection) => void) | null, beforeCompare: ((ins: Inspection) => void) | null, syncDir: ((ins: Inspection) => void) | null }} */
+const hooks = { afterInspect: null, beforeBackup: null, beforeCommit: null, beforeCompare: null, syncDir: null };
 
 /** @param {Partial<typeof hooks> | null} h */
 export function _setProjectHooksForTests(h) {
+  hooks.afterInspect = h?.afterInspect ?? null;
+  hooks.beforeBackup = h?.beforeBackup ?? null;
   hooks.beforeCommit = h?.beforeCommit ?? null;
   hooks.beforeCompare = h?.beforeCompare ?? null;
   hooks.syncDir = h?.syncDir ?? null;
@@ -292,13 +304,49 @@ function unchangedSinceInspection(ins) {
  * after the temp file is deleted, and the caller stops committing (Aborted before publication).
  * @param {Inspection} ins a project that passed inspection and the gate
  * @param {string} text the new content
+ * @param {{ paths: import("./list.mjs").McpPaths }} o where backups live (under the list's mcp/)
  * @returns {CommitResult}
  */
-export function writeProjectFile(ins, text) {
-  // ── Decision 15 slot (docs/commands.md § rx mcp, "Residual race"). The owner chose (A): the
-  // race is documented and accepted, so nothing runs here. A (B) pre-write backup of S0's bytes or
-  // a (C) refusal check would go at this one point, before the first mutation. ──
+export function writeProjectFile(ins, text, o) {
+  // ── Decision 15 (B), owner, 2026-12-08 (docs/commands.md § rx mcp, "Residual race",
+  // "Backups"): the race is accepted as documented, and before the first mutation rx backs up the
+  // exact bytes it inspected. The pre-rename compare (step 7) guarantees the file rx replaces still
+  // holds those bytes. Any backup failure refuses the project: nothing is written to it. A new file
+  // has nothing to back up. ──
+  /** @type {string | null} */
+  let backup = null;
+  /** @type {string | null} */
+  let pruneWarning = null;
+  if (!ins.newFile && ins.bytes) {
+    try {
+      hooks.beforeBackup?.(ins);
+      const made = writeBackup(o.paths, ins.path, ins.bytes);
+      backup = made.file;
+      pruneWarning = made.pruneWarning;
+    } catch (e) {
+      const why = e instanceof McpConfigError ? e.message : esc(/** @type {Error} */ (e).message);
+      const leftoverBackup = e instanceof BackupError ? e.leftover : null;
+      return { write: "write-refused", detail: `could not back up ${esc(ins.file)}; rx wrote nothing to it: ${why}`, verify: null, verifyDetail: null, backup: null, pruneWarning: null, leftoverBackup };
+    }
+  }
+  /** @type {CommitResult} */
+  let r;
+  try {
+    r = commitWithCleanup(ins, text);
+  } catch (e) {
+    // An internal error: the caller stops committing, and still learns which backup was made.
+    throw Object.assign(e instanceof Error ? e : new Error(String(e)), { backup });
+  }
+  const detail = r.write === "written" ? `${r.detail} (backup: ${backup === null ? "none, new file" : esc(backup)})` : r.detail;
+  return { ...r, detail, backup, pruneWarning };
+}
 
+/**
+ * Commit steps 5–10 with the temp file's cleanup.
+ * @param {Inspection} ins @param {string} text
+ * @returns {CommitResult}
+ */
+function commitWithCleanup(ins, text) {
   hooks.beforeCommit?.(ins);
   /** @type {TempState} */
   const state = { tmp: null, fd: null, tmpDev: null, tmpIno: null, dirId: ins.dirId, renamed: false };

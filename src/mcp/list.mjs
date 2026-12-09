@@ -192,7 +192,7 @@ export function readList(paths) {
 }
 
 /** Create the config directory and mcp/ when absent (mode 0700), then re-check the policy. @param {McpPaths} paths */
-function ensureDirs(paths) {
+export function ensureDirs(paths) {
   /** @param {string} dir */
   const make = (dir) => {
     try {

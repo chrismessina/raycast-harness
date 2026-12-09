@@ -61,6 +61,7 @@ const CHECKS = {
 const checksFor = (ids) => Object.fromEntries(ids.map((id) => [id, CHECKS[id]]));
 
 const LIST_STATE = "$XDG_CONFIG_HOME/raycast-harness/mcp/list.json and its lock mcp/.rx-lock (directory 0700, files 0600)";
+const BACKUP_STATE = "backs up each project file before replacing it, to $XDG_CONFIG_HOME/raycast-harness/mcp/backups/<id>/ (newest 10 kept per project)";
 
 /** @type {import("../cli.mjs").CommandSpec} */
 export const spec = {
@@ -68,7 +69,7 @@ export const spec = {
   summary: "keep your own list of MCP servers to switch off and write it as deniedMcpServers into each Raycast extension's .claude/settings.local.json",
   root: "none",
   network: "none; runs git (the ignore check) and one `ls` metadata probe per existing project file through execFile",
-  state: `${LIST_STATE}; reads ~/.claude.json read-only; writes <root>/.claude/settings.local.json of target extensions whose own .gitignore excludes it`,
+  state: `${LIST_STATE}; reads ~/.claude.json read-only; writes <root>/.claude/settings.local.json of target extensions whose own .gitignore excludes it, and ${BACKUP_STATE}`,
   subcommands: {
     setup: {
       name: "setup",
@@ -100,7 +101,7 @@ export const spec = {
       root: "required",
       flags: { "--root": rootFlag, "--dry-run": dryRunFlag },
       checks: checksFor(APPLY_STEPS),
-      data: { list: "string", claudeJson: "string | null", dryRun: "boolean", projects: "[{ path, file, slugs, outcome, reason, newFile, added, keptOn, excepted, alreadyDeniedOwn, gitignored, leftoverTemp: { name, dev, ino } | null }]", skipped: "null for apply" },
+      data: { list: "string", claudeJson: "string | null", dryRun: "boolean", projects: "[{ path, file, slugs, outcome, reason, newFile, added, keptOn, excepted, alreadyDeniedOwn, gitignored, leftoverTemp: { name, dev, ino } | null, backup: string | null, leftoverBackup: string | null }]", skipped: "null for apply" },
     },
     "apply-all": {
       name: "apply-all",
@@ -108,7 +109,7 @@ export const spec = {
       root: "none",
       flags: { "--dry-run": dryRunFlag },
       checks: checksFor(APPLY_STEPS),
-      data: { list: "string", claudeJson: "string | null", dryRun: "boolean", projects: "[{ path, file, slugs, outcome, reason, newFile, added, keptOn, excepted, alreadyDeniedOwn, gitignored, leftoverTemp: { name, dev, ino } | null }]", skipped: '{ alias, "missing-dir", "no-package-json", "not-extension", "unreadable-package-json": string[], "unreadable-ai-config": string[] } | null' },
+      data: { list: "string", claudeJson: "string | null", dryRun: "boolean", projects: "[{ path, file, slugs, outcome, reason, newFile, added, keptOn, excepted, alreadyDeniedOwn, gitignored, leftoverTemp: { name, dev, ino } | null, backup: string | null, leftoverBackup: string | null }]", skipped: '{ alias, "missing-dir", "no-package-json", "not-extension", "unreadable-package-json": string[], "unreadable-ai-config": string[] } | null' },
     },
     allow: {
       name: "allow",
@@ -117,7 +118,7 @@ export const spec = {
       positionals: [{ name: "name", required: true, help: "the exact server name" }],
       flags: { "--undo": { type: "boolean", help: "remove the exception instead; touches no project file" }, "--root": rootFlag, "--dry-run": dryRunFlag },
       checks: checksFor(ALLOW_STEPS),
-      data: { list: "string", dryRun: "boolean", undo: "boolean", path: "string | null", file: "string | null", removed: "number", nonExact: "number", exception: '"recorded" | "already" | "removed" | "absent" | "no-list" | null', publication: '"ok" | "renamed-unsynced" | "rename-failed" | null', leftoverTemp: "{ name, dev, ino } | null" },
+      data: { list: "string", dryRun: "boolean", undo: "boolean", path: "string | null", file: "string | null", removed: "number", nonExact: "number", exception: '"recorded" | "already" | "removed" | "absent" | "no-list" | null', publication: '"ok" | "renamed-unsynced" | "rename-failed" | null', leftoverTemp: "{ name, dev, ino } | null", backup: "string | null", leftoverBackup: "string | null" },
     },
   },
 };
@@ -387,6 +388,8 @@ async function list({ results }) {
  *   added: string[], keptOn: string[], excepted: string[], alreadyDeniedOwn: string[],
  *   gitignored: boolean | null,
  *   leftoverTemp: import("../mcp/project.mjs").LeftoverTemp | null,
+ *   backup: string | null,
+ *   leftoverBackup: string | null,
  * }} ProjectRow
  */
 
@@ -479,7 +482,7 @@ async function apply({ args, root, env, results }, all) {
     for (const t of targets) {
       const ins = await inspectProject(t.path);
       /** @type {ProjectRow} */
-      const row = { path: t.path, file: ins.file, slugs: slugsFor(t.path, t.pkg), outcome: "refused", reason: ins.refused, newFile: ins.newFile, added: [], keptOn: [], excepted: [], alreadyDeniedOwn: [], gitignored: null, leftoverTemp: null };
+      const row = { path: t.path, file: ins.file, slugs: slugsFor(t.path, t.pkg), outcome: "refused", reason: ins.refused, newFile: ins.newFile, added: [], keptOn: [], excepted: [], alreadyDeniedOwn: [], gitignored: null, leftoverTemp: null, backup: null, leftoverBackup: null };
       data.projects.push(row);
       projects.push({ row, ins });
     }
@@ -594,7 +597,7 @@ async function apply({ args, root, env, results }, all) {
 
     // 8. mcp-write, 9. mcp-verify
     seq.at("mcp-write");
-    const outcome = commitAll(planned.map(({ p, text }) => ({ row: p.row, ins: p.ins, text })));
+    const outcome = commitAll(planned.map(({ p, text }) => ({ row: p.row, ins: p.ins, text })), paths);
     // Nothing reached these files, so nothing was added to them.
     for (const { p } of planned) if (p.row.outcome === "aborted" || p.row.outcome === "write-refused" || p.row.outcome === "write-error") p.row.added = [];
     recordWrite(seq, outcome);
@@ -638,7 +641,7 @@ function discover(keys) {
 }
 
 /**
- * @typedef {{ row: { path: string, outcome: string, reason: string | null, leftoverTemp: import("../mcp/project.mjs").LeftoverTemp | null }, ins: import("../mcp/project.mjs").Inspection, text: string }} Commit
+ * @typedef {{ row: { path: string, outcome: string, reason: string | null, leftoverTemp: import("../mcp/project.mjs").LeftoverTemp | null, backup: string | null, leftoverBackup: string | null }, ins: import("../mcp/project.mjs").Inspection, text: string }} Commit
  * @typedef {{ commits: Commit[], results: (import("../mcp/project.mjs").CommitResult | { aborted: string })[] }} CommitOutcome
  */
 
@@ -646,25 +649,29 @@ function discover(keys) {
  * Commit each planned project in order. An internal error stops committing: the project in
  * progress is write-error, every later one aborted.
  * @param {Commit[]} commits
+ * @param {McpPaths} paths where backups live
  * @returns {CommitOutcome}
  */
-function commitAll(commits) {
+function commitAll(commits, paths) {
   /** @type {CommitOutcome["results"]} */
   const out = [];
   for (let i = 0; i < commits.length; i++) {
     const c = commits[i];
     try {
-      const r = writeProjectFile(c.ins, c.text);
+      const r = writeProjectFile(c.ins, c.text, { paths });
       out.push(r);
       c.row.outcome = r.verify && r.verify !== "verified" ? r.verify : r.write;
       if (r.write !== "written") c.row.reason = r.detail;
       if (r.verifyDetail) c.row.reason = r.verifyDetail;
       c.row.leftoverTemp = r.leftoverTemp ?? null;
+      c.row.backup = r.backup ?? null;
+      c.row.leftoverBackup = r.leftoverBackup ?? null;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       out.push({ write: "write-error", detail: `${esc(c.ins.file)}: not written: ${esc(msg)}`, verify: null, verifyDetail: null });
       c.row.outcome = "write-error";
       c.row.reason = msg;
+      c.row.backup = /** @type {{ backup?: string | null }} */ (e)?.backup ?? null;
       for (const later of commits.slice(i + 1)) {
         const why = `${esc(later.row.path)}: not written; the run stopped after an error in ${esc(c.row.path)}`;
         out.push({ aborted: why });
@@ -700,6 +707,10 @@ function recordWrite(seq, o, opts = {}) {
       verdicts.push("ERROR");
     } else verdicts.push(r.write === "write-refused" ? "FAIL" : "ERROR");
     details.push({ text: r.detail });
+    if (r.pruneWarning) {
+      verdicts.push("WARN");
+      details.push({ text: r.pruneWarning });
+    }
   }
   if (written) details.push({ text: RESTART_NOTE });
   const total = o.commits.length;
@@ -718,6 +729,22 @@ function recordWrite(seq, o, opts = {}) {
   if (unreadable.length) seq.record("ERROR", "mcp-verify", `${plural(unreadable.length, "written file", "written files")} could not be read back`, vd);
   else if (changed.length) seq.record("WARN", "mcp-verify", `${plural(changed.length, "written file", "written files")} changed after rx wrote ${changed.length === 1 ? "it" : "them"}`, vd);
   else seq.record("PASS", "mcp-verify", "every written file holds what rx wrote");
+}
+
+/**
+ * The read-only part of `allow <name>` for P: the extension test, inspection, the gitignore gate
+ * and the removal plan, each computed only when the one before it passed. Nothing is emitted here;
+ * allow reports from the stage it ends up committing with.
+ * @param {string} P canonical root @param {string} name
+ */
+async function allowStage(P, name) {
+  const t = extensionTest(P);
+  if (t.outcome !== "extension") return { t, ins: null, g: null, plan: null };
+  const ins = await inspectProject(P);
+  if (ins.refused) return { t, ins, g: null, plan: null };
+  const g = await gitignoreGate(P);
+  if (g.status !== "ignored") return { t, ins, g, plan: null };
+  return { t, ins, g, plan: planAllow(ins, name) };
 }
 
 // ── allow ────────────────────────────────────────────────────────────────────────────────────
@@ -742,6 +769,8 @@ async function allow({ args, root, results }) {
     exception: /** @type {"recorded" | "already" | "removed" | "absent" | "no-list" | null} */ (null),
     publication: /** @type {import("../mcp/list.mjs").Publication | null} */ (null),
     leftoverTemp: /** @type {import("../mcp/project.mjs").LeftoverTemp | null} */ (null),
+    backup: /** @type {string | null} */ (null),
+    leftoverBackup: /** @type {string | null} */ (null),
   };
   const seq = sequence(results, ALLOW_STEPS);
   /** @type {string | null} */
@@ -751,7 +780,17 @@ async function allow({ args, root, results }) {
     seq.at("mcp-config");
     const loaded = loadList(paths, { lock: !dryRun });
     token = loaded.token;
-    const stored = loaded.list;
+    let stored = loaded.list;
+    // allow commits only under the lock. With a list stored, loadList took it already. With none,
+    // allow takes it as soon as its plan needs a write, then starts over under the lock: the list,
+    // inspection, the gate and the plan are all read again, and the run reports and commits from
+    // that second stage. With nothing to write (or under --undo or --dry-run), no lock is taken.
+    let stage = undo ? null : await allowStage(P, name);
+    if (stage?.plan?.text && !dryRun && !token) {
+      token = acquireLock(paths);
+      stored = readList(paths);
+      stage = await allowStage(P, name);
+    }
 
     if (undo) {
       if (!stored) {
@@ -796,7 +835,7 @@ async function allow({ args, root, results }) {
 
     // 2. mcp-targets
     seq.at("mcp-targets");
-    const t = extensionTest(P);
+    const { t, ins: staged, g: gate, plan: staged5 } = /** @type {Awaited<ReturnType<typeof allowStage>>} */ (stage);
     if (t.outcome !== "extension") {
       seq.record("FAIL", "mcp-targets", `${esc(P)} is not a Raycast extension: ${t.outcome}: ${esc(t.reason ?? "")}`);
       seq.rest("not reached: mcp-targets did not pass");
@@ -807,7 +846,7 @@ async function allow({ args, root, results }) {
 
     // 3. mcp-files
     seq.at("mcp-files");
-    const ins = await inspectProject(P);
+    const ins = /** @type {import("../mcp/project.mjs").Inspection} */ (staged);
     data.file = ins.file;
     if (ins.refused) {
       seq.record("FAIL", "mcp-files", "1 of 1 project file refused; rx writes nothing to it", [{ text: `${esc(P)}: ${ins.refused}` }]);
@@ -818,7 +857,7 @@ async function allow({ args, root, results }) {
 
     // 4. mcp-gitignore
     seq.at("mcp-gitignore");
-    const g = await gitignoreGate(P);
+    const g = /** @type {NonNullable<typeof gate>} */ (gate);
     if (g.status === "not-ignored") {
       seq.record("FAIL", "mcp-gitignore", "1 of 1 project does not exclude .claude/settings.local.json in its own .gitignore; rx writes nothing to it", [{ text: `${esc(P)}: add the line .claude/settings.local.json to ${esc(P)}/.gitignore` }]);
       seq.rest("not reached: mcp-gitignore did not pass");
@@ -833,7 +872,7 @@ async function allow({ args, root, results }) {
 
     // 5. mcp-allow
     seq.at("mcp-allow");
-    const plan = planAllow(ins, name);
+    const plan = /** @type {NonNullable<typeof staged5>} */ (staged5);
     data.removed = plan.removed.length;
     data.nonExact = plan.nonExact.length;
     const entries = Array.isArray(ins.doc?.deniedMcpServers) ? /** @type {unknown[]} */ (ins.doc?.deniedMcpServers) : [];
@@ -860,11 +899,14 @@ async function allow({ args, root, results }) {
       seq.record("N/A", "mcp-write", "dry run");
       seq.record("N/A", "mcp-verify", "dry run");
     } else {
-      const row = { path: P, outcome: "planned", reason: /** @type {string | null} */ (null), leftoverTemp: /** @type {import("../mcp/project.mjs").LeftoverTemp | null} */ (null) };
-      const o = commitAll([{ row, ins, text: plan.text }]);
+      const row = { path: P, outcome: "planned", reason: /** @type {string | null} */ (null), leftoverTemp: /** @type {import("../mcp/project.mjs").LeftoverTemp | null} */ (null), backup: /** @type {string | null} */ (null), leftoverBackup: /** @type {string | null} */ (null) };
+      if (!token) throw new Error("allow reached a project write without the lock");
+      const o = commitAll([{ row, ins, text: plan.text }], paths);
       recordWrite(seq, o, { blocking: true });
       writeOutcome = row.outcome;
       data.leftoverTemp = row.leftoverTemp;
+      data.backup = row.backup;
+      data.leftoverBackup = row.leftoverBackup;
       if (writeOutcome === "write-refused" || writeOutcome === "write-error") {
         seq.rest("not reached: mcp-write did not pass");
         return { data };

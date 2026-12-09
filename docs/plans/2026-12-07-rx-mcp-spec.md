@@ -1,6 +1,6 @@
 # Draft: `rx mcp` (to move into `docs/commands.md` §2)
 
-Status: spec, 2026-12-07, round 5. Codex design review: round 1 REDESIGN, round 2 PATCH, round 3 PATCH, round 4 PATCH (its four findings are fixed here). Round 3's findings 1–3 recurred in the same two mechanisms, the ownership ledger and the lock, so both were replaced with simpler designs (Decision 19, hard stop after round 3). The maps are at the end. One decision waits on the owner: Decision 15, the residual race. No code yet. Supersedes `docs/plans/2026-12-06-rx-mcp-hygiene-handoff.md` wherever they differ.
+Status: spec, 2026-12-07, round 5. Codex design review: round 1 REDESIGN, round 2 PATCH, round 3 PATCH, round 4 PATCH (its four findings are fixed here). Round 3's findings 1–3 recurred in the same two mechanisms, the ownership ledger and the lock, so both were replaced with simpler designs (Decision 19, hard stop after round 3). The maps are at the end. Decision 15, the residual race, was ruled (B) by the owner on 2026-12-08: backups before every write. Implemented on branch `rx-mcp`. Supersedes `docs/plans/2026-12-06-rx-mcp-hygiene-handoff.md` wherever they differ.
 
 **What it does.** Claude Code connects every MCP server it knows in every project. `rx mcp` keeps the user's own list of servers to switch off (never a list shipped with rx) and writes it as `deniedMcpServers` entries into each Raycast extension's own `.claude/settings.local.json`, leaving on any server named after the extension. `rx mcp allow` turns one server back on in one project.
 
@@ -16,7 +16,7 @@ Status: spec, 2026-12-07, round 5. Codex design review: round 1 REDESIGN, round 
 
 **Network** none. Child processes, through `execFile` with argument arrays: git for the ignore check (`mcp-gitignore`), as `rx preflight` already does; and one metadata probe per existing project file (below). §1 says `ls` is never run; this command is the one documented exception, and only with the exact arguments below.
 
-**State** the list file and its lock (below); writes the target extensions' `.claude/settings.local.json` (and creates `.claude/` when needed); reads `~/.claude.json` as stated above, and each candidate's `package.json`, `ai.yaml`, `ai.json` and `.gitignore` files.
+**State** the list file and its lock (below); a backup of each project file before rx replaces it (Backups, below); writes the target extensions' `.claude/settings.local.json` (and creates `.claude/` when needed); reads `~/.claude.json` as stated above, and each candidate's `package.json`, `ai.yaml`, `ai.json` and `.gitignore` files.
 
 `rx mcp` with no subcommand, or an unknown one, is the shared `ERROR args`. Argument and root errors the dispatcher reports before the command runs are the shared `ERROR args` / `ERROR root` alone (§1), with none of the checks below.
 
@@ -61,7 +61,7 @@ Valid when: exactly these four keys; `version` is `1`; `servers` is an array of 
 - A malformed or rejected list is never overwritten or repaired: every subcommand reports `ERROR mcp-config` and writes nothing. `rx guard` protects `$XDG_CONFIG_HOME/raycast-harness/` from agent writes (`src/audit/protected-paths.mjs`), so the user fixes or removes it by hand.
 
 **The lock.** A fail-closed lock file: no waiting, no stale detection, no eviction.
-- **Who takes it:** `setup`, `apply`, `apply-all` and `allow` (`--undo` included), each without `--dry-run` and only when a list is stored. `setup` takes it even when it is creating the first list.
+- **Who takes it:** `setup`, `apply`, `apply-all` and `allow` (`--undo` included), each without `--dry-run`, when a list is stored. `setup` takes it even when it is creating the first list. `allow` without `--undo` also takes it with no list stored whenever it will write the project file, so every backup and prune happens under the lock; as soon as its plan needs a write, it takes the lock and starts over under it: the list, inspection, the gate and the plan are read again, and it reports and commits from that second pass. It never commits without the lock.
 - **Held for:** the whole run, from the first read of `list.json` through every project write and the last list publication.
 - **Acquire:** create `mcp/.rx-lock` with `open(path, "wx", 0o600)` (`O_CREAT | O_EXCL`), then write `{ "token": "<32 random hex>", "pid": number, "startedAt": "<ISO>" }`. The pid and time are for a human reading the file; rx never acts on them.
 - **Already exists:** `ERROR mcp-config <lock> exists: another rx mcp may be running; if none is, delete <lock>`. Nothing else runs. rx never reads the file to decide this, so an empty, truncated or malformed lock file (for example, one left by a crash between the create and the write) gets the same ERROR and the same manual-delete instruction. `rx guard` protects this directory from agent writes, so the user deletes the file.
@@ -69,7 +69,7 @@ Valid when: exactly these four keys; `version` is `1`; `servers` is an array of 
 - **Runs without the lock:**
   - `list` and every `--dry-run` take no lock and create, change or delete nothing in the user's files, rx's config directory or any extension; only the ignore check's scratch state under the OS temp directory comes and goes (What it never does).
   - `apply` and `apply-all` with no list stored stop at `mcp-config` N/A, so they take no lock and change nothing either.
-  - `allow` with no list stored is a project writer: it takes no lock, because it writes no list, records no exception, and relies on the project file's own compare step (commit step 7).
+  - `allow` with no list stored takes no lock when it writes nothing: nothing to remove, a refused or ungated project, or `--undo`. When it will write the project file, it takes the lock (Who takes it), backs the file up under it, and creates `mcp/` and `mcp/backups/` when needed; it still writes no list and records no exception.
 - **Fresh read:** every list merge starts from `list.json` read under the lock.
 
 #### The extension test
@@ -230,17 +230,30 @@ Inspection never mutates. Per project, independently; a refusal in one project n
 - every planned project not yet reached gets `aborted`, its file untouched, and `mcp-write` reports `ERROR` with the detail `<P>: not written; the run stopped after an error in <P'>`;
 - the lock is still released in `finally`.
 
-**Residual race (Decision 15, pending the owner).** No lock is shared with Claude Code, and rx cannot detect every concurrent change.
+**Residual race (Decision 15: option B, the owner, 2026-12-08: accepted as documented, with a backup before every write; see Backups below).** No lock is shared with Claude Code, and rx cannot detect every concurrent change.
 - **A save before the rename is lost.** If a Claude Code session saves this file after step 7's compare and before step 8's rename, the rename replaces that save. Step 10 cannot see the loss, because it reads back rx's own bytes and reports verified.
 - **The loss can be any key.** What is lost is whatever that save changed: permission rules, hooks, enabled plugins, MCP choices, or any other project-local setting. It is not limited to rx's keys.
 - **The window has no bound.** A scheduler pause or a slow filesystem can stretch the time between compare and rename.
-- **The folder can still be swapped within a single system call.** Node has no `openat`, so rx cannot bind its operations to the folder it validated. It re-checks the folder's identity right before creating the temp file and right before the rename (commit step 5), which leaves only the gap between each check and the system call after it. A process that replaces `P/.claude` with a symlink inside that gap can still redirect the temp file or the rename. Like the save race above, this is accepted and documented (Decision 15, option A).
+- **The folder can still be swapped within a single system call.** Node has no `openat`, so rx cannot bind its operations to the folder it validated. It re-checks the folder's identity right before creating the temp file and right before the rename (commit step 5), which leaves only the gap between each check and the system call after it. A process that replaces `P/.claude` with a symlink inside that gap can still redirect the temp file or the rename. Like the save race above, this is accepted and documented (Decision 15).
 - **A temp file can be stranded in a folder that was moved away.** If `P/.claude` is moved away after rx created its temp file, the rename is refused, and rx can delete the temp file only through the original path (Node has no `unlinkat`). It deletes it only when both hold: the folder is still the one rx validated (dev, ino, owner, not a symlink), and the path is a regular file with the temp file's own dev and ino (rx keeps the temp file's descriptor open until cleanup is done, so the inode cannot be reused). Otherwise rx leaves the entry untouched and names it: the refusal detail ends `rx's temp file <name> remains inside the .claude directory that was moved away (dev <dev>, ino <ino>); delete it by hand` when the folder was moved, or `rx's temp file <name> could not be removed safely; it was replaced or moved; delete it by hand if it is rx's` when the folder stayed, and `data` carries `leftoverTemp: { name, dev, ino }` (`null` otherwise) on the project row (`apply`, `apply-all`) or the run (`allow`).
+- **The backups directory can still be swapped within a single system call.** The same lack of `openat` applies to the backup chain (Backups). rx re-checks the chain right before each operation, which leaves only the gap between each check and the system call after it. A process that replaces `mcp/backups/` or `<id>/` with a symlink inside that gap can redirect that one backup write or retention unlink. Accepted and documented (Decision 15).
 - **A later save can undo rx.** A session that read the file before the rename and saves after it can replace rx's version, dropping its entries and anything else that changed. Step 10 catches this only if the save lands before step 10 reads.
 
 Exposure is lower than for `~/.claude.json`: only sessions running in that one project write this file, and only when a project-local setting changes. Lower frequency does not limit what can be lost.
 
 Every successful write carries the fixed note: `restart or start Claude Code sessions in these projects after this; a session open now keeps its servers until it restarts`.
+
+#### Backups (Decision 15, option B)
+
+Before rx replaces an existing project file, it keeps a copy of the exact bytes it inspected. The one place this happens is the marked Decision 15 slot at the start of `writeProjectFile` (`src/mcp/project.mjs`), using `src/mcp/backup.mjs`.
+- **Where:** `$XDG_CONFIG_HOME/raycast-harness/mcp/backups/<id>/`, where `<id>` is the first 16 hex characters of SHA-256 of the canonical project path. `project.txt` holds that path and a line feed. rx writes it once and checks it on every later backup; a `project.txt` that names another project refuses the backup. Each backup is `<yyyymmddThhmmssZ>-<pid>-<4 random hex>.json` (UTC), holding the original file's bytes exactly.
+- **Policy:** the list file's policy. Every check is an `lstat`, and a symlink is never followed. Every directory is owned by the user with no group or other bit, and is created 0700 exactly. Every file is created `wx` and set to 0600. Every backup and every prune happens under the lock, including `allow` with no list stored (The lock). rx records the `dev` and `ino` of each directory in the chain (`mcp/`, `backups/`, `<id>/`) once it validates it. It checks the whole chain again with `lstat` immediately before each later operation that goes through a path: the `mkdir` of `<id>/`, reading or creating `project.txt`, creating the backup file, confirming after verification that the path still names that file, each directory `fsync`, and each cleanup or retention unlink. Each directory must be a directory, not a symlink, owned by the user, with its recorded `dev` and `ino`. A mismatch refuses the backup (`<dir> was replaced while rx was working`), so nothing is written to the project. Writing, `fsync` and verification go through the descriptor rx opened when it created the file, and that descriptor stays open until any cleanup ends. Verification reads the bytes back from offset 0 of that descriptor and checks mode 0600 and the size, then checks that the path is still a regular file with the same `dev` and `ino`. On any failure, rx deletes the file only when the chain validates and the path is a regular file with the `dev` and `ino` it created (the project temp file's cleanup rule). Otherwise it leaves the file in place: the refusal detail adds `rx left <path> in place: it could not be removed safely; delete it by hand if it is rx's`, and `data` carries `leftoverBackup` (the path, or `null`) on the project row or the `allow` run. Each retention unlink also requires the entry to keep the `dev` and `ino` it had when listed. Retention always keeps the backup this run just made, plus the 9 newest others, so a clock that went backwards cannot prune it.
+- **When:** at commit, after the gate and the plan and before the first change to the project (before commit step 5). The backup is written completely, `fsync`ed, read back and compared, and its folder is `fsync`ed. Any failure is `write-refused`, `could not back up <file>; rx wrote nothing to it: <error>`, and nothing is written to that project. The backup holds the bytes rx inspected, and the pre-rename compare (commit step 7) refuses the write if the file changed before that compare. It cannot see a save that lands after the compare and before the rename (the residual race below). Such a save is overwritten, and it is not in the backup.
+- **A new file:** rx is creating `settings.local.json`, so there is nothing to back up. The write detail says `(backup: none, new file)`, and `backup` is `null`.
+- **Output:** each written file's `mcp-write` detail is `<file> (backup: <path>)`. `data.projects[].backup` (`apply`, `apply-all`) and `data.backup` (`allow`) hold the backup's path, or `null`. They hold it even when a later step refused or failed the write.
+- **Retention:** after each successful backup, rx keeps the newest 10 backups in that project's folder. Only regular files whose names match `^[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{4}\.json$` are counted or deleted. A symlink is never followed or counted, and nothing else in the folder is touched. "Newest" means the latest timestamp in the name, then the latest modification time, then the name. A pruning failure adds a `WARN` detail to `mcp-write` and never blocks.
+- **Dry runs and `list`** never create a backup or the backups directory.
+- **Restore is manual:** copy a backup over the file, `cp <backup> <P>/.claude/settings.local.json`, then restart Claude Code sessions in that project. There is no restore subcommand.
 
 #### Shipping
 
@@ -328,7 +341,7 @@ Read-only: no lock, nothing created.
                   "outcome": "refused" | "not-gitignored" | "gitignore-error" | "up-to-date" | "planned" | "aborted" | "write-refused" | "write-error" | "written-unsynced" | "written" | "changed-after" | "verify-error",
                   "reason": string | null, "newFile": boolean | null,
                   "added": string[], "keptOn": string[], "excepted": string[], "alreadyDeniedOwn": string[],
-                  "gitignored": boolean | null, "leftoverTemp": { "name": string, "dev": number, "ino": number } | null } ],
+                  "gitignored": boolean | null, "leftoverTemp": { "name": string, "dev": number, "ino": number } | null, "backup": string | null, "leftoverBackup": string | null } ],
   "skipped": { "alias": number, "missing-dir": number, "no-package-json": number, "not-extension": number,
                "unreadable-package-json": string[], "unreadable-ai-config": string[] } | null }
 ```
@@ -377,7 +390,7 @@ The `0 alias` line is illustrative; the real count was not measured.
 
 | Order | Check | Verdicts | Blocks later checks when |
 |---|---|---|---|
-| 1 | `mcp-config` | `PASS N servers in <list>`; `N/A no list stored at <list>; allow still removes exact entries but records no exception` (does not block; no lock is taken); `ERROR` filesystem policy, malformed, or the lock file exists | ERROR |
+| 1 | `mcp-config` | `PASS N servers in <list>`; `N/A no list stored at <list>; allow still removes exact entries but records no exception` (does not block; the lock is taken only when the project file will be written); `ERROR` filesystem policy, malformed, or the lock file exists (with no list stored, only when the project file will be written) | ERROR |
 | 2 | `mcp-targets` | as in `apply` | FAIL |
 | 3 | `mcp-files` | as in `apply`, for one project. A missing file or folder passes: there is nothing to remove | FAIL |
 | 4 | `mcp-gitignore` | as in `apply`, for one project | FAIL or ERROR |
@@ -391,7 +404,7 @@ The `0 alias` line is illustrative; the real count was not measured.
 - **`mcp-targets`, `mcp-files`, `mcp-gitignore`, `mcp-allow`, `mcp-write` and `mcp-verify`:** each is `N/A --undo touches no project file`, so undo depends on no project file and needs no extension.
 - **`mcp-exception`:** `PASS [would remove | removed] exception <name> for <P>; the next rx mcp apply denies it again`, `N/A no exception <name> for <P>`, or `ERROR` by the list's publication state.
 
-`data`: `{ "list": string, "dryRun": boolean, "undo": boolean, "path": string | null, "file": string | null, "removed": number, "nonExact": number, "exception": "recorded" | "already" | "removed" | "absent" | "no-list" | null, "publication": "ok" | "renamed-unsynced" | "rename-failed" | null, "leftoverTemp": { "name": string, "dev": number, "ino": number } | null }`.
+`data`: `{ "list": string, "dryRun": boolean, "undo": boolean, "path": string | null, "file": string | null, "removed": number, "nonExact": number, "exception": "recorded" | "already" | "removed" | "absent" | "no-list" | null, "publication": "ok" | "renamed-unsynced" | "rename-failed" | null, "leftoverTemp": { "name": string, "dev": number, "ino": number } | null, "backup": string | null, "leftoverBackup": string | null }`.
 - `path` and `file` are null when `mcp-config` was `ERROR` or `mcp-targets` did not pass. Under `--undo`, `path` is set and `file` is null.
 - `removed` and `nonExact` are `0` when `mcp-allow` was not reached.
 - `exception` is null when `mcp-exception` was not reached or its publication was `rename-failed`. It is `no-list` when no list is stored.
@@ -461,12 +474,12 @@ Decisions 10–14 and 16 were made by the coordinator under the owner's standing
 
 10. `mcp-gitignore` is a FAIL. rx writes nothing to a project whose own `.gitignore` does not exclude `.claude/settings.local.json`; other projects proceed, and the run exits 1.
 11. Per-project exceptions live in the list file (`exceptions`), keyed by canonical project path.
-12. Project files are not backed up. This may change with Decision 15 (B).
+12. ~~Project files are not backed up.~~ *Reversed by Decision 15 (B), the owner, 2026-12-08:* every project-file write is preceded by a backup ("Backups").
 13. `setup --from` imports read-only from `~/.claude.json` `projects[<key>].disabledMcpServers`.
 14. *(Revised after Codex round 3.)* `allow N` removes every entry exactly `{ "serverName": N }`, whoever wrote it. With no list stored, it still removes them and records no exception, and its output says so.
-15. **Pending owner ruling: the residual race on the project file** ("Writing a project file"). The choices are:
+15. **The residual race on the project file** ("Writing a project file"). **Ruled (B) by the owner, 2026-12-08:** accept the race as documented, and back up each project file before rx writes it ("Backups"). This reverses Decision 12. The choices were:
     - (A) accept it as documented;
-    - (B) accept it, and add a per-write backup of the project file;
+    - (B) accept it, and add a per-write backup of the project file (chosen);
     - (C) refuse to write while a Claude Code session runs (this reopens Decision 6, because it needs session detection).
 16. *(Revised after Codex round 3.)* rx keeps no record of which entries it wrote. `allow N` removes every entry that is exact for N, the user's own identical entry included, because running `allow N` means "make N usable here". Any other entry that denies N is left alone with a WARN naming the file and the manual edit.
 17. Agent: the ACL and xattr probe runs `ls` as a child process, the one exception to §1's `ls` ban, because Node has no API for either. On Linux it detects ACLs but not xattrs.

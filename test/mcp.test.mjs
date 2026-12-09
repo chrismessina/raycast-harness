@@ -15,6 +15,7 @@ import { mcpPaths, _setListHooksForTests } from "../src/mcp/list.mjs";
 import { _setProjectHooksForTests, inspectProject } from "../src/mcp/project.mjs";
 import { parseDarwinLs, parseLinuxLs, probeMetadata } from "../src/mcp/probe.mjs";
 import { _setWriteSyncForTests } from "../src/mcp/write.mjs";
+import { _setBackupHooksForTests } from "../src/mcp/backup.mjs";
 import { extensionTest, slugsFor, belongsTo } from "../src/mcp/extension.mjs";
 import { esc, nameProblem } from "../src/mcp/names.mjs";
 
@@ -40,6 +41,7 @@ async function world(fn) {
       _setListHooksForTests(null);
       _setProjectHooksForTests(null);
       _setWriteSyncForTests(null);
+      _setBackupHooksForTests(null);
       for (const [k, v] of /** @type {const} */ ([["XDG_CONFIG_HOME", saved.xdg], ["CLAUDE_CONFIG_DIR", saved.ccd]])) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -655,16 +657,43 @@ test("allow: removes every exact entry, leaves non-exact ones with a WARN, and r
   });
 });
 
-test("allow with no list stored still removes exact entries, takes no lock and records nothing", async () => {
+test("allow with no list stored removes exact entries and backs the file up, holding the lock while it writes, and records nothing", async () => {
   await world(async ({ dir, env }) => {
     const root = ext(dir, "alpha", { settings: { deniedMcpServers: [{ serverName: "x" }] } });
+    /** @type {boolean[]} */
+    const lockedAt = [];
+    _setProjectHooksForTests({ beforeBackup: () => lockedAt.push(existsSync(mcpPaths().lock)), beforeCommit: () => lockedAt.push(existsSync(mcpPaths().lock)) });
     const r = await rx(["mcp", "allow", "x", "--root", root, "--json"], { env });
+    assert.deepEqual(lockedAt, [true, true], "the lock is held for the backup and the write");
     assert.equal(r.code, 0, r.stdout);
     assert.equal(result(r, "mcp-config").verdict, "N/A");
     assert.equal(result(r, "mcp-exception").verdict, "N/A");
     assert.equal(r.json.data.exception, "no-list");
     assert.deepEqual(settingsOf(root).deniedMcpServers, []);
-    assert.equal(existsSync(join(dir, "config")), false);
+    const p = mcpPaths();
+    assert.deepEqual(readdirSync(p.dir), ["backups"], "no list, and the lock is released: only the backup");
+    assert.equal(readFileSync(/** @type {string} */ (r.json.data.backup), "utf8"), JSON.stringify({ deniedMcpServers: [{ serverName: "x" }] }, null, 2) + "\n");
+  });
+});
+
+test("allow with no list stored takes the lock when it will write: an existing lock is ERROR mcp-config and nothing is written; with nothing to remove it takes no lock", async () => {
+  await world(async ({ dir, env }) => {
+    const original = JSON.stringify({ deniedMcpServers: [{ serverName: "x" }] }, null, 2) + "\n";
+    const root = ext(dir, "alpha", { settings: original });
+    const p = mcpPaths();
+    mkdirSync(p.dir, { recursive: true, mode: 0o700 });
+    chmodSync(p.config, 0o700);
+    chmodSync(p.dir, 0o700);
+    writeFileSync(p.lock, "");
+    const r = await rx(["mcp", "allow", "x", "--root", root, "--json"], { env });
+    assert.equal(r.code, 2, r.stdout);
+    assert.equal(result(r, "mcp-config").message, `${p.lock} exists: another rx mcp may be running; if none is, delete ${p.lock}`);
+    assert.equal(readFileSync(join(root, SETTINGS), "utf8"), original);
+    assert.deepEqual(readdirSync(p.dir), [".rx-lock"], "no backup, lock untouched");
+    const none = await rx(["mcp", "allow", "zzz", "--root", root, "--json"], { env });
+    assert.equal(none.code, 0, none.stdout);
+    assert.equal(result(none, "mcp-config").verdict, "N/A");
+    assert.equal(result(none, "mcp-allow").verdict, "N/A");
   });
 });
 
@@ -678,7 +707,7 @@ test("allow: a list publication that fails after the project write is ERROR mcp-
     assert.equal(r.code, 2);
     assert.equal(result(r, "mcp-exception").message, `removed the deny from ${join(root, SETTINGS)} but could not record the exception; the next rx mcp apply denies x again; run rx mcp allow x --root ${root} again`);
     assert.equal(readFileSync(p.list, "utf8"), listBefore);
-    assert.deepEqual(readdirSync(p.dir).sort(), ["list.json"], "the temp and the lock are gone");
+    assert.deepEqual(readdirSync(p.dir).sort(), ["backups", "list.json"], "the temp and the lock are gone");
     _setListHooksForTests({ syncDir: () => { throw new Error("EIO"); } });
     const rerun = await rx(["mcp", "allow", "x", "--root", root, "--json"], { env });
     assert.equal(result(rerun, "mcp-allow").verdict, "N/A");
@@ -794,7 +823,7 @@ test("F2: a short write that stops making progress never replaces the project fi
     assert.equal(s2.code, 2, s2.stdout);
     assert.match(result(s2, "mcp-save").details[0].text, /: not changed: short write/);
     assert.equal(readFileSync(p.list, "utf8"), listBefore);
-    assert.deepEqual(readdirSync(p.dir), ["list.json"]);
+    assert.deepEqual(readdirSync(p.dir).sort(), ["backups", "list.json"]);
   });
 });
 
@@ -951,6 +980,312 @@ test("a commit-time filesystem error is escaped onto one line in the write detai
     } finally {
       chmodSync(join(root, ".claude"), 0o755);
     }
+  });
+});
+
+// ── Decision 15 (B): backups ─────────────────────────────────────────────────────────────────
+
+/** @param {string} root */
+const backupDir = (root) => join(mcpPaths().dir, "backups", createHash("sha256").update(root).digest("hex").slice(0, 16));
+
+test("backup: apply backs up the exact original bytes, 0600 in a 0700 directory, before the project changes; the write detail and data name it", async () => {
+  await world(async ({ dir, env }) => {
+    const original = JSON.stringify({ permissions: { allow: ["Bash(ls)"] }, "\u00e9": "x" }, null, 2) + "\n";
+    const root = ext(dir, "alpha", { settings: original });
+    storeList(["x"]);
+    /** @type {string[]} */
+    let seenAtCommit = [];
+    _setProjectHooksForTests({
+      beforeCommit: (ins) => {
+        // Before the first project mutation, the backup already exists and the project is untouched.
+        seenAtCommit = readdirSync(backupDir(root));
+        assert.equal(readFileSync(ins.file, "utf8"), original);
+      },
+    });
+    const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+    assert.equal(r.code, 0, r.stdout);
+    const backup = /** @type {string} */ (r.json.data.projects[0].backup);
+    assert.equal(join(backup, ".."), backupDir(root));
+    assert.match(backup.split("/").pop() ?? "", /^\d{8}T\d{6}Z-\d+-[0-9a-f]{4}\.json$/);
+    assert.deepEqual(seenAtCommit.sort(), [String(backup.split("/").pop()), "project.txt"].sort());
+    assert.ok(readFileSync(backup).equals(Buffer.from(original)), "byte-identical");
+    assert.equal(lstatSync(backup).mode & 0o777, 0o600);
+    assert.equal(lstatSync(backupDir(root)).mode & 0o777, 0o700);
+    assert.equal(lstatSync(join(mcpPaths().dir, "backups")).mode & 0o777, 0o700);
+    assert.equal(readFileSync(join(backupDir(root), "project.txt"), "utf8"), `${root}\n`);
+    assert.equal(result(r, "mcp-write").details[0].text, `${join(root, SETTINGS)} (backup: ${backup})`);
+    assert.notEqual(readFileSync(join(root, SETTINGS), "utf8"), original, "and then the project changed");
+  });
+});
+
+test("backup: when the backup cannot be written, the project is write-refused and untouched", async () => {
+  await world(async ({ dir, env }) => {
+    const root = ext(dir, "alpha", { settings: { a: 1 } });
+    const p = storeList(["x"]);
+    mkdirSync(join(p.dir, "backups"), { mode: 0o700 });
+    chmodSync(join(p.dir, "backups"), 0o500); // private, but nothing can be created in it
+    const before = readFileSync(join(root, SETTINGS), "utf8");
+    try {
+      const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+      assert.equal(r.code, 1, r.stdout);
+      assert.equal(result(r, "mcp-write").verdict, "FAIL");
+      assert.match(result(r, "mcp-write").details[0].text, new RegExp(`^could not back up ${join(root, SETTINGS).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}; rx wrote nothing to it: `));
+      assert.deepEqual([r.json.data.projects[0].outcome, r.json.data.projects[0].backup], ["write-refused", null]);
+      assert.equal(readFileSync(join(root, SETTINGS), "utf8"), before);
+      assert.deepEqual(readdirSync(join(root, ".claude")), ["settings.local.json"]);
+    } finally {
+      chmodSync(join(p.dir, "backups"), 0o700);
+    }
+  });
+});
+
+test("backup: a new file has nothing to back up; a dry run creates no backups directory", async () => {
+  await world(async ({ dir, env }) => {
+    const fresh = ext(dir, "fresh");
+    const existing = ext(dir, "existing", { settings: {} });
+    const p = storeList(["x"]);
+    const dry = await rx(["mcp", "apply", "--root", existing, "--dry-run", "--json"], { env });
+    assert.equal(dry.code, 0);
+    assert.equal(existsSync(join(p.dir, "backups")), false);
+    const r = await rx(["mcp", "apply", "--root", fresh, "--json"], { env });
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.data.projects[0].backup, null);
+    assert.equal(result(r, "mcp-write").details[0].text, `${join(fresh, SETTINGS)} (backup: none, new file)`);
+    assert.equal(existsSync(join(p.dir, "backups")), false);
+  });
+});
+
+test("backup: retention keeps the newest 10 of rx's backups and never deletes another file or follows a symlink", async () => {
+  await world(async ({ dir, env }) => {
+    const root = ext(dir, "alpha", { settings: {} });
+    storeList(["x"]);
+    const bd = backupDir(root);
+    mkdirSync(bd, { recursive: true, mode: 0o700 });
+    chmodSync(join(bd, ".."), 0o700);
+    writeFileSync(join(bd, "project.txt"), `${root}\n`, { mode: 0o600 });
+    const old = Array.from({ length: 11 }, (_, i) => `2020010${Math.floor(i / 10)}T00000${i % 10}Z-1-000${(i % 10).toString(16)}.json`);
+    for (const n of old) writeFileSync(join(bd, n), "old\n", { mode: 0o600 });
+    writeFileSync(join(bd, "notes.txt"), "mine\n");
+    const target = join(dir, "precious.json");
+    writeFileSync(target, "precious\n");
+    symlinkSync(target, join(bd, "20000101T000000Z-1-abcd.json")); // the oldest name, but a symlink
+    const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+    assert.equal(r.code, 0, r.stdout);
+    const left = readdirSync(bd).sort();
+    const backups = left.filter((n) => /^\d{8}T\d{6}Z-\d+-[0-9a-f]{4}\.json$/.test(n) && !lstatSync(join(bd, n)).isSymbolicLink());
+    assert.equal(backups.length, 10);
+    assert.ok(!left.includes(old[0]) && !left.includes(old[1]), "the two oldest went");
+    assert.ok(left.includes(String(String(r.json.data.projects[0].backup).split("/").pop())), "the new one stays");
+    assert.ok(left.includes("notes.txt") && left.includes("project.txt") && left.includes("20000101T000000Z-1-abcd.json"));
+    assert.equal(readFileSync(target, "utf8"), "precious\n");
+  });
+});
+
+test("backup: allow backs up the file before it removes an entry", async () => {
+  await world(async ({ dir, env }) => {
+    const original = JSON.stringify({ deniedMcpServers: [{ serverName: "x" }, { serverName: "y" }] }, null, 2) + "\n";
+    const root = ext(dir, "alpha", { settings: original });
+    storeList(["x", "y"]);
+    const r = await rx(["mcp", "allow", "x", "--root", root, "--json"], { env });
+    assert.equal(r.code, 0, r.stdout);
+    const backup = /** @type {string} */ (r.json.data.backup);
+    assert.equal(join(backup, ".."), backupDir(root));
+    assert.equal(readFileSync(backup, "utf8"), original);
+    assert.deepEqual(settingsOf(root).deniedMcpServers, [{ serverName: "y" }]);
+  });
+});
+
+// ── Codex review of the backups ───────────────────────────────────────────────────────────────
+
+test("allow never commits without the lock, even when an entry appears after a first look found nothing to remove", async () => {
+  await world(async ({ dir, env }) => {
+    const root = ext(dir, "alpha", { settings: { deniedMcpServers: [] } });
+    const withEntry = JSON.stringify({ deniedMcpServers: [{ serverName: "x" }] }, null, 2) + "\n";
+    let inspections = 0;
+    /** @type {boolean[]} */
+    const lockedAtCommit = [];
+    _setProjectHooksForTests({
+      afterInspect: (ins) => { if (++inspections === 1) writeFileSync(ins.file, withEntry); },
+      beforeCommit: () => lockedAtCommit.push(existsSync(mcpPaths().lock)),
+    });
+    const r = await rx(["mcp", "allow", "x", "--root", root, "--json"], { env });
+    assert.notEqual(r.code, 2, r.stdout);
+    assert.deepEqual(lockedAtCommit.filter((l) => !l), [], "no commit ran without the lock");
+  });
+});
+
+test("retention never deletes the backup it just made, even when the clock went backwards", async () => {
+  await world(async ({ dir, env }) => {
+    const root = ext(dir, "alpha", { settings: {} });
+    storeList(["x"]);
+    const bd = backupDir(root);
+    mkdirSync(bd, { recursive: true, mode: 0o700 });
+    chmodSync(join(bd, ".."), 0o700);
+    writeFileSync(join(bd, "project.txt"), `${root}\n`, { mode: 0o600 });
+    const future = Array.from({ length: 10 }, (_, i) => `2099010${Math.floor(i / 10)}T00000${i % 10}Z-1-000${i}.json`);
+    for (const n of future) writeFileSync(join(bd, n), "future\n", { mode: 0o600 });
+    const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+    assert.equal(r.code, 0, r.stdout);
+    const backup = /** @type {string} */ (r.json.data.projects[0].backup);
+    assert.ok(existsSync(backup), "the reported backup exists");
+    const kept = readdirSync(bd).filter((n) => /^\d{8}T\d{6}Z-\d+-[0-9a-f]{4}\.json$/.test(n));
+    assert.equal(kept.length, 10, "the new backup and the 9 newest others");
+    assert.ok(!kept.includes(future[0]), "the oldest of the others went");
+  });
+});
+
+test("backups refuse a backups directory swapped for a symlink after validation; nothing is created outside", async () => {
+  await world(async ({ dir, env }) => {
+    const original = JSON.stringify({ a: 1 }, null, 2) + "\n";
+    const root = ext(dir, "alpha", { settings: original });
+    const p = storeList(["x"]);
+    const outside = join(dir, "outside");
+    mkdirSync(outside, { mode: 0o700 });
+    _setBackupHooksForTests({
+      afterChain: () => {
+        renameSync(join(p.dir, "backups"), join(p.dir, "backups-moved"));
+        symlinkSync(outside, join(p.dir, "backups"));
+      },
+    });
+    const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(result(r, "mcp-write").details[0].text, /^could not back up .*; rx wrote nothing to it: .*was replaced while rx was working/);
+    assert.deepEqual(readdirSync(outside), [], "nothing created outside");
+    assert.equal(readFileSync(join(root, SETTINGS), "utf8"), original);
+  });
+});
+
+for (const [label, arm] of /** @type {[string, (root: string) => void][]} */ ([
+  ["a short write", () => _setProjectHooksForTests({ beforeBackup: () => { let n = 0; _setWriteSyncForTests((fd, buf, off, len) => (++n === 1 ? writeSync(fd, buf, off, Math.max(1, Math.floor(len / 2))) : 0)); } })],
+  ["an fsync failure", () => _setBackupHooksForTests({ beforeSync: () => { throw new Error("EIO: fsync"); } })],
+  ["a read-back mismatch", () => _setBackupHooksForTests({ afterCreate: (file) => writeFileSync(file, "tampered\n") })],
+])) {
+  test(`backup: ${label} refuses the project and leaves it untouched`, async () => {
+    await world(async ({ dir, env }) => {
+      const original = JSON.stringify({ a: 1 }, null, 2) + "\n";
+      const root = ext(dir, "alpha", { settings: original });
+      storeList(["x"]);
+      arm(root);
+      const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+      _setWriteSyncForTests(null);
+      assert.equal(r.code, 1, r.stdout);
+      assert.match(result(r, "mcp-write").details[0].text, /^could not back up /);
+      assert.deepEqual([r.json.data.projects[0].outcome, r.json.data.projects[0].backup], ["write-refused", null]);
+      assert.equal(readFileSync(join(root, SETTINGS), "utf8"), original);
+      const left = existsSync(backupDir(root)) ? readdirSync(backupDir(root)).filter((n) => n.endsWith(".json")) : [];
+      assert.deepEqual(left, [], "no partial or unverified backup is left");
+    });
+  });
+}
+
+test("backup: a pruning failure is a WARN and the write proceeds", async () => {
+  await world(async ({ dir, env }) => {
+    const root = ext(dir, "alpha", { settings: {} });
+    storeList(["x"]);
+    _setBackupHooksForTests({ beforePrune: () => { throw new Error("EPERM: prune"); } });
+    const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(result(r, "mcp-write").verdict, "WARN");
+    assert.ok(result(r, "mcp-write").details.some((/** @type {any} */ d) => /could not prune old backups: EPERM: prune/.test(d.text)));
+    assert.deepEqual(settingsOf(root).deniedMcpServers, [{ serverName: "x" }]);
+  });
+});
+
+// ── Codex recheck of the backups ──────────────────────────────────────────────────────────────
+
+/** Seed a project's backup folder with its project.txt, as an earlier run would have. @param {string} root */
+function seedBackupDir(root) {
+  const bd = backupDir(root);
+  mkdirSync(bd, { recursive: true, mode: 0o700 });
+  chmodSync(join(bd, ".."), 0o700);
+  writeFileSync(join(bd, "project.txt"), `${root}\n`, { mode: 0o600 });
+  return bd;
+}
+
+test("backup: a short write of the backup itself refuses the project and leaves no partial backup", async () => {
+  await world(async ({ dir, env }) => {
+    const original = JSON.stringify({ a: 1 }, null, 2) + "\n";
+    const root = ext(dir, "alpha", { settings: original });
+    storeList(["x"]);
+    const bd = seedBackupDir(root);
+    _setProjectHooksForTests({ beforeBackup: () => { let n = 0; _setWriteSyncForTests((fd, buf, off, len) => (++n === 1 ? writeSync(fd, buf, off, Math.max(1, Math.floor(len / 2))) : 0)); } });
+    const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+    _setWriteSyncForTests(null);
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(result(r, "mcp-write").details[0].text, /^could not back up .*short write/);
+    assert.deepEqual(readdirSync(bd), ["project.txt"], "the partial backup was removed");
+    assert.equal(readFileSync(join(root, SETTINGS), "utf8"), original);
+  });
+});
+
+test("backup: a backup replaced by another file before verification is refused, and the replacement survives and is named", async () => {
+  await world(async ({ dir, env }) => {
+    const original = JSON.stringify({ a: 1 }, null, 2) + "\n";
+    const root = ext(dir, "alpha", { settings: original });
+    storeList(["x"]);
+    /** @type {string} */
+    let path = "";
+    _setBackupHooksForTests({
+      afterCreate: (file) => {
+        path = file;
+        renameSync(file, join(root, "rx-backup-aside.json"));
+        writeFileSync(file, "someone else's\n", { mode: 0o600 });
+      },
+    });
+    const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+    assert.equal(r.code, 1, r.stdout);
+    assert.equal(readFileSync(path, "utf8"), "someone else's\n", "the replacement survives");
+    assert.match(result(r, "mcp-write").details[0].text, new RegExp(`was replaced while rx was working; rx left ${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} in place: it could not be removed safely`));
+    assert.equal(r.json.data.projects[0].leftoverBackup, path);
+    assert.equal(readFileSync(join(root, SETTINGS), "utf8"), original);
+  });
+});
+
+test("backup: cleanup after a failed fsync never deletes through a backups directory swapped for a symlink", async () => {
+  await world(async ({ dir, env }) => {
+    const original = JSON.stringify({ a: 1 }, null, 2) + "\n";
+    const root = ext(dir, "alpha", { settings: original });
+    const p = storeList(["x"]);
+    const outside = join(dir, "outside");
+    /** @type {string} */
+    let victim = "";
+    _setBackupHooksForTests({
+      beforeSync: (file) => {
+        const id = backupDir(root).split("/").pop() ?? "";
+        mkdirSync(join(outside, id), { recursive: true });
+        victim = join(outside, id, file.split("/").pop() ?? "");
+        writeFileSync(victim, "outside\n");
+        renameSync(join(p.dir, "backups"), join(p.dir, "backups-moved"));
+        symlinkSync(outside, join(p.dir, "backups"));
+        throw new Error("EIO: fsync");
+      },
+    });
+    const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
+    assert.equal(r.code, 1, r.stdout);
+    assert.equal(readFileSync(victim, "utf8"), "outside\n", "nothing outside was deleted");
+    assert.match(result(r, "mcp-write").details[0].text, /EIO: fsync; rx left .* in place: it could not be removed safely/);
+    assert.equal(readFileSync(join(root, SETTINGS), "utf8"), original);
+  });
+});
+
+test("allow reruns under the lock and commits from fresh state: a change made between the passes is kept", async () => {
+  await world(async ({ dir, env }) => {
+    const root = ext(dir, "alpha", { settings: { deniedMcpServers: [{ serverName: "x" }] } });
+    let inspections = 0;
+    /** @type {boolean[]} */
+    const lockedAtCommit = [];
+    _setProjectHooksForTests({
+      afterInspect: (ins) => {
+        // After the first (unlocked) pass, someone saves the file with another setting.
+        if (++inspections === 1) writeFileSync(ins.file, JSON.stringify({ deniedMcpServers: [{ serverName: "x" }], keep: "between" }, null, 2) + "\n");
+      },
+      beforeCommit: () => lockedAtCommit.push(existsSync(mcpPaths().lock)),
+    });
+    const r = await rx(["mcp", "allow", "x", "--root", root, "--json"], { env });
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(inspections, 2, "a second pass under the lock");
+    assert.deepEqual(lockedAtCommit, [true]);
+    assert.deepEqual(settingsOf(root), { deniedMcpServers: [], keep: "between" }, "committed from the refreshed state");
   });
 });
 

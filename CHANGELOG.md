@@ -6,7 +6,7 @@ Claude Code sessions in a Raycast extension can now start without every MCP serv
 
 ### New
 
-- `rx mcp`: keeps your own list of MCP servers to switch off and writes it as `deniedMcpServers` into each extension's `.claude/settings.local.json`.
+- `rx mcp`: writes your own list of MCP servers to switch off into each extension's `.claude/settings.local.json`, backing up each file first.
 
 ## 0.6.1
 
