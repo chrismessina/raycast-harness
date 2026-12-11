@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+`rx mcp` no longer keeps a server on because it shares a word with the extension's folder name.
+
+### Fixed
+
+- `rx mcp` matches servers against the extension's `package.json` name only, so `raycast-docs` turns off Claude Docs.
+
 ## 0.7.0
 
 Claude Code sessions in a Raycast extension can now start without every MCP server you have connected.

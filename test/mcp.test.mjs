@@ -260,15 +260,19 @@ test("extension test: outcomes and the first failing rule", async () => {
   });
 });
 
-test("keep-on rule: slugs from name and folder, normalized, claude.ai stripped, short slugs dropped", () => {
-  const docs = slugsFor("/x/raycast-docs", { name: "raydocs" });
-  assert.deepEqual(docs, ["raydocs", "docs"]);
-  assert.equal(belongsTo("claude.ai Claude Docs", docs), "docs");
+test("keep-on rule: slug from package.json name only, normalized, claude.ai stripped, short slugs dropped", () => {
+  // The folder name is a local choice, not the extension's identity: raycast-docs (name raydocs)
+  // must not keep claude.ai Claude Docs on through a "docs" folder slug.
+  const docs = slugsFor({ name: "raydocs" });
+  assert.deepEqual(docs, ["raydocs"]);
+  assert.equal(belongsTo("claude.ai Claude Docs", docs), null);
   assert.equal(belongsTo("claude.ai Slack", docs), null);
-  const craft = slugsFor("/x/raycast-craft", { name: "craft" });
+  assert.deepEqual(slugsFor({ name: "Fathom" }), ["fathom"]);
+  assert.deepEqual(slugsFor({}), []);
+  const craft = slugsFor({ name: "craft" });
   assert.equal(belongsTo("claude.ai Reverse Claude Daily Notes in Craft", craft), "craft");
-  assert.deepEqual(slugsFor("/x/raycast-ab", { name: "ab" }), []);
-  assert.equal(belongsTo("claude.ai Product Hunt", slugsFor("/x/producthunt", { name: "producthunt" })), "producthunt");
+  assert.deepEqual(slugsFor({ name: "ab" }), []);
+  assert.equal(belongsTo("claude.ai Product Hunt", slugsFor({ name: "producthunt" })), "producthunt");
 });
 
 // ── setup and list ────────────────────────────────────────────────────────────────────────────

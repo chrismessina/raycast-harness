@@ -2,7 +2,7 @@
 // (docs/commands.md § rx mcp, "The extension test", "The keep-on rule").
 
 import { readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { isObject } from "../util.mjs";
 
 /**
@@ -83,15 +83,15 @@ export function extensionTest(p) {
 const normalize = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 /**
- * An extension's slugs: its package.json `name` and the folder's basename minus one leading
- * `raycast-`, each normalized; a slug under 3 characters is dropped.
- * @param {string} p canonical folder
+ * An extension's slugs: its package.json `name`, normalized; one under 3 characters is dropped.
+ * The folder name is not used: it is a local choice, and `raycast-docs` (name `raydocs`) would
+ * otherwise keep `claude.ai Claude Docs` on through the slug `docs`.
  * @param {Record<string, unknown> | null} pkg
  * @returns {string[]}
  */
-export function slugsFor(p, pkg) {
-  const raw = [typeof pkg?.name === "string" ? pkg.name : "", basename(p).replace(/^raycast-/, "")];
-  return [...new Set(raw.map(normalize).filter((s) => s.length >= 3))];
+export function slugsFor(pkg) {
+  const s = normalize(typeof pkg?.name === "string" ? pkg.name : "");
+  return s.length >= 3 ? [s] : [];
 }
 
 /**

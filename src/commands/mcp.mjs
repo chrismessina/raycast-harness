@@ -482,7 +482,7 @@ async function apply({ args, root, env, results }, all) {
     for (const t of targets) {
       const ins = await inspectProject(t.path);
       /** @type {ProjectRow} */
-      const row = { path: t.path, file: ins.file, slugs: slugsFor(t.path, t.pkg), outcome: "refused", reason: ins.refused, newFile: ins.newFile, added: [], keptOn: [], excepted: [], alreadyDeniedOwn: [], gitignored: null, leftoverTemp: null, backup: null, leftoverBackup: null };
+      const row = { path: t.path, file: ins.file, slugs: slugsFor(t.pkg), outcome: "refused", reason: ins.refused, newFile: ins.newFile, added: [], keptOn: [], excepted: [], alreadyDeniedOwn: [], gitignored: null, leftoverTemp: null, backup: null, leftoverBackup: null };
       data.projects.push(row);
       projects.push({ row, ins });
     }

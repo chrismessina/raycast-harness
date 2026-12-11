@@ -435,7 +435,7 @@ Verified read-only on this machine, 2026-12-07, against the 157 keys of `project
 
 #### The keep-on rule
 
-An extension's **slugs** are its `package.json` `name` and the basename of canonical `P` with one leading `raycast-` removed. Each is normalized: lowercased, every character outside `a-z0-9` removed; a normalized slug shorter than 3 characters is dropped. A server's **match key** is its name with one leading `claude.ai ` removed, normalized the same way. A server **belongs to** the extension when its match key contains any slug. A server that belongs to the extension is never added.
+An extension's **slug** is its `package.json` `name`, normalized: lowercased, every character outside `a-z0-9` removed; a normalized slug shorter than 3 characters is dropped. The folder name is not used: it is a local choice, and it made `raycast-docs` keep `claude.ai Claude Docs` on through `docs`. A server's **match key** is its name with one leading `claude.ai ` removed, normalized the same way. A server **belongs to** the extension when its match key contains the slug. A server that belongs to the extension is never added.
 
 On this machine (checked by hand against the 43 server names that appear in its `~/.claude.json`):
 
@@ -445,7 +445,6 @@ On this machine (checked by hand against the 43 server names that appear in its 
 | `producthunt` | claude.ai Product Hunt, producthunt |
 | `raycast-cosign` | cosign |
 | `raycast-craft` | claude.ai Craft, claude.ai Reverse Claude Daily Notes in Craft |
-| `raycast-docs` | claude.ai Claude Docs (only through the folder slug: `name` is `raydocs`) |
 | `raycast-fathom` | claude.ai Fathom, fathom |
 | `raycast-happenstance` | claude.ai Happenstance |
 | `raycast-mercury` | claude.ai Mercury |
@@ -677,7 +676,7 @@ Read-only: no lock, nothing created.
 - **`gitignored`:** null for `refused` and `gitignore-error`, false for `not-gitignored`.
 - **Per-project arrays:** `added` is `[]` for `refused`, `not-gitignored`, `gitignore-error`, `up-to-date`, `aborted`, `write-refused` and `write-error`. `keptOn`, `excepted` and `alreadyDeniedOwn` are filled for every project whose file was read, and are `[]` for `refused`.
 
-**Example: `rx mcp apply-all --dry-run`** on this machine today, with the 30-server hand-applied list stored and no exceptions. 33 projects pass `mcp-gitignore` (33 × 30 − 6 kept-on = 984); `brew`, `raycast-craft` and `raycast-happenstance` are among the 16 that fail. Exit 1:
+**Example: `rx mcp apply-all --dry-run`** on this machine today, with the 30-server hand-applied list stored and no exceptions. 33 projects pass `mcp-gitignore` (33 × 30 − 5 kept-on = 985); `brew`, `raycast-craft` and `raycast-happenstance` are among the 16 that fail. Exit 1:
 
 ```
 PASS  mcp-config     30 servers in $HOME/.config/raycast-harness/mcp/list.json
@@ -692,9 +691,9 @@ N/A   mcp-keep-on    no project denies its own service
 FAIL  mcp-gitignore  16 of 49 projects do not exclude .claude/settings.local.json in their own .gitignore; rx writes nothing to them
         $HOME/…/brew: add the line .claude/settings.local.json to $HOME/…/brew/.gitignore
         …
-PASS  mcp-plan       dry run: would add 984 entries across 33 projects
+PASS  mcp-plan       dry run: would add 985 entries across 33 projects
         $HOME/…/context7: +29 MCP_DOCKER, …; kept on: claude.ai Context7 (slug context7)
-        $HOME/…/raycast-docs: +29 MCP_DOCKER, …; kept on: claude.ai Claude Docs (slug docs)
+        $HOME/…/raycast-docs: +30 MCP_DOCKER, …
         …
 N/A   mcp-write      dry run
 N/A   mcp-verify     dry run

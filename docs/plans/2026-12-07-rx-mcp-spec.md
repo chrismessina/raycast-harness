@@ -115,6 +115,8 @@ Verified read-only on this machine, 2026-12-07, against the 157 keys of `project
 
 #### The keep-on rule
 
+> **Superseded after 0.7.0:** the slug is now the `package.json` `name` only; the folder slug kept Claude Docs on for `raycast-docs`. The current rule is in docs/commands.md § The keep-on rule.
+
 An extension's **slugs** are its `package.json` `name` and the basename of canonical `P` with one leading `raycast-` removed. Each is normalized: lowercased, every character outside `a-z0-9` removed; a normalized slug shorter than 3 characters is dropped. A server's **match key** is its name with one leading `claude.ai ` removed, normalized the same way. A server **belongs to** the extension when its match key contains any slug. A server that belongs to the extension is never added.
 
 On this machine (checked by hand against the 43 server names that appear in its `~/.claude.json`):
