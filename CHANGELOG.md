@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 Claude Code sessions in a Raycast extension can now start without every MCP server you have connected.
 
