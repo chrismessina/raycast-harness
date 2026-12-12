@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+rx now tells you to run `git init` when an extension is not in a git repository.
+
+### Fixed
+
+- `rx stale`, `gates` and other commands that keep state name `git init` outside a git repository, not git's error.
+
 ## 0.7.1
 
 `rx mcp` no longer keeps a server on because it shares a word with the extension's folder name.

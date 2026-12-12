@@ -8,7 +8,8 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { gitPath } from "./git.mjs";
+import { RxError } from "./errors.mjs";
+import { git, gitPath } from "./git.mjs";
 
 /**
  * Absolute path of a file or directory under the repo's rx state directory; creates the
@@ -17,7 +18,7 @@ import { gitPath } from "./git.mjs";
  * @param {...string} segments
  */
 export async function repoStatePath(root, ...segments) {
-  const base = await gitPath(root, "rx");
+  const base = await stateBase(root);
   mkdirSync(base, { recursive: true });
   return join(base, ...segments);
 }
@@ -29,9 +30,30 @@ export async function repoStatePath(root, ...segments) {
  * @param {...string} segments
  */
 export async function repoStatePathReadOnly(root, ...segments) {
-  const base = await gitPath(root, "rx");
-  return join(base, ...segments);
+  return join(await stateBase(root), ...segments);
 }
+
+/**
+ * The repo's rx state directory. Outside a git repository this is ERROR git naming the fix, not
+ * git's raw stderr: a scaffold that skipped `git init` is a known state with a known fix. Only
+ * git's own discovery failure is translated (asked again in the C locale, so the text is
+ * stable); any other failure, the probe's included, keeps the original error.
+ * @param {string} root
+ */
+async function stateBase(root) {
+  try {
+    return await gitPath(root, "rx");
+  } catch (e) {
+    /** @type {{ code: number, stderr: string } | null} */
+    const probe = await git(["rev-parse", "--git-dir"], { cwd: root, allowFail: true, env: { ...process.env, LC_ALL: "C", LANGUAGE: "C" } }).catch(() => null);
+    if (!probe || probe.code === 0 || !NOT_A_REPO.test(probe.stderr)) throw e;
+    const quoted = `'${root.replace(/'/g, `'\\''`)}'`;
+    throw new RxError(`${root} is not in a git repository, where rx keeps this extension's state; run: git -C ${quoted} init`, { id: "git" });
+  }
+}
+
+/** git's discovery failure; a GIT_DIR it cannot open reads `not a git repository: '<dir>'`. */
+const NOT_A_REPO = /^fatal: not a git repository \(or any (of the )?parent/m;
 
 /**
  * An XDG base directory, read at call time: `$name` when it is set and not blank, else
