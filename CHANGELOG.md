@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
 
 `rx mcp` no longer keeps a server on because it shares a word with the extension's folder name.
 
