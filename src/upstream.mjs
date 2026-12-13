@@ -24,7 +24,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { RxError, firstLine } from "./errors.mjs";
 import { PUBLISH_SKIPS } from "./payload.mjs";
 import { ghApi } from "./gh.mjs";
@@ -136,7 +136,7 @@ export async function cachedUpstream(name) {
   if (meta.name !== name) return null;
   if (!meta.published) return meta;
   const dir = upstreamDir();
-  const head = await git(["rev-parse", "--verify", "HEAD"], { cwd: dir, allowFail: true });
+  const head = await cacheGit(["rev-parse", "--verify", "HEAD"], { cwd: dir, allowFail: true });
   if (head.code !== 0 || head.stdout.trim() !== meta.baseline) return null;
   if (!meta.publishedDir || !nonEmptyDir(meta.publishedDir)) return null;
   return meta;
@@ -199,17 +199,17 @@ export async function ensureUpstream(name, { maxAgeMs = 0, log = () => {} } = {}
   await withUpstreamLock(async () => {
     await initSparse(dir);
     log(`fetching raycast/extensions:${UPSTREAM_BRANCH} (sparse: extensions/${name})\n`);
-    const add = await git(["sparse-checkout", "add", `extensions/${name}`], { cwd: dir, allowFail: true });
+    const add = await cacheGit(["sparse-checkout", "add", `extensions/${name}`], { cwd: dir, allowFail: true });
     if (add.code !== 0) throw new RxError(`sparse-checkout add extensions/${name} failed: ${firstLine(add.stderr)}`, { id: "github" });
-    const fetch = await git(["fetch", "-q", "--depth", "1", "--filter=tree:0", "origin", UPSTREAM_BRANCH], { cwd: dir, allowFail: true });
+    const fetch = await cacheGit(["fetch", "-q", "--depth", "1", "--filter=tree:0", "origin", UPSTREAM_BRANCH], { cwd: dir, allowFail: true });
     if (fetch.code !== 0) throw new RxError(`git fetch of raycast/extensions failed: ${firstLine(fetch.stderr)}; cannot prove freshness`, { id: "github" });
     // The cache is rx's own working tree, never a user checkout; moving it to FETCH_HEAD is the
     // one place rx runs `checkout`.
-    const co = await git(["checkout", "-q", "--force", "--detach", "FETCH_HEAD"], { cwd: dir, allowFail: true });
+    const co = await cacheGit(["checkout", "-q", "--force", "--detach", "FETCH_HEAD"], { cwd: dir, allowFail: true });
     if (co.code !== 0) throw new RxError(`checkout of raycast/extensions FETCH_HEAD failed: ${firstLine(co.stderr)}`, { id: "github" });
   });
 
-  const baseline = (await git(["rev-parse", "--verify", "HEAD"], { cwd: dir })).stdout.trim();
+  const baseline = (await cacheGit(["rev-parse", "--verify", "HEAD"], { cwd: dir })).stdout.trim();
   const publishedDir = join(dir, "extensions", name);
   if (!nonEmptyDir(publishedDir))
     throw new RxError(`baseline fetch left ${publishedDir} missing or empty; cannot prove freshness`, { id: "github" });
@@ -219,23 +219,70 @@ export async function ensureUpstream(name, { maxAgeMs = 0, log = () => {} } = {}
   return info;
 }
 
+/** `GIT_*` variables that define the user's config stack: the only ones discovery keeps. */
+const CONFIG_STACK_ENV = /^GIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)$/;
+/** `GIT_*` variables that only shape HTTPS transport: the only ones a cache command keeps. */
+const TRANSPORT_ENV = /^GIT_(SSL_\w+|HTTP_\w+|CURL_\w+|PROXY_SSL_\w+|TRACE\w*|TERMINAL_PROMPT|ASKPASS)$/;
+
+/** `process.env` with every `GIT_*` variable `keep` does not match removed. @param {RegExp} keep */
+function gitEnvOnly(keep) {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_") || keep.test(k)));
+}
+
+/**
+ * git inside rx's own cache, isolated from the user's git environment except HTTPS transport. A
+ * partial clone fetches objects on demand (checkout, sparse-checkout), and a user's
+ * url.*.insteadOf would send those reads of the public HTTPS repository over SSH, where a locked
+ * agent fails them; an inherited GIT_DIR or GIT_WORK_TREE would aim them at another checkout. So
+ * the environment is an allowlist, not a denylist: discovery reads the effective `http.*` keys
+ * (proxy, TLS certificates) of every scope but the clone's own, with only the config-stack
+ * variables kept, and each cache command gets those keys in order through GIT_CONFIG_COUNT (which
+ * every git subprocess inherits), no system or global config, and no `GIT_*` variable but the
+ * transport ones. The clone's own config, which rx writes, applies as usual. GIT_DIR and
+ * GIT_WORK_TREE name the cache itself, so git never searches for a repository: a checkout that
+ * holds the cache directory (XDG_CACHE_HOME inside one) is never taken for the clone, and
+ * `git init` creates the clone right there.
+ * @param {string[]} args @param {{ cwd: string, allowFail?: boolean }} opts
+ */
+export async function cacheGit(args, opts) {
+  const root = resolve(opts.cwd); // git reads these from inside the cache: a relative path would miss
+  const repo = { GIT_DIR: join(root, ".git"), GIT_WORK_TREE: root };
+  const r = await git(["config", "--includes", "--show-scope", "-z", "--get-regexp", "^http\\."], { cwd: opts.cwd, allowFail: true, env: { ...gitEnvOnly(CONFIG_STACK_ENV), ...repo } });
+  /** @type {[string, string][]} */
+  const http = [];
+  // `<scope>\0<key>\n<value>\0` per entry; a key with no value has no `\n` (a boolean true).
+  const parts = r.code === 0 ? r.stdout.split("\0") : [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] === "local" || parts[i] === "worktree") continue;
+    const entry = parts[i + 1];
+    const nl = entry.indexOf("\n");
+    http.push(nl === -1 ? [entry, "true"] : [entry.slice(0, nl), entry.slice(nl + 1)]);
+  }
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...gitEnvOnly(TRANSPORT_ENV), ...repo, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: String(http.length) };
+  http.forEach(([k, v], i) => { env[`GIT_CONFIG_KEY_${i}`] = k; env[`GIT_CONFIG_VALUE_${i}`] = v; });
+  return git(args, { ...opts, env });
+}
+
 /** Create the partial clone skeleton once. @param {string} dir */
 async function initSparse(dir) {
   mkdirSync(dir, { recursive: true });
-  const inside = await git(["rev-parse", "--is-inside-work-tree"], { cwd: dir, allowFail: true });
+  const inside = await cacheGit(["rev-parse", "--is-inside-work-tree"], { cwd: dir, allowFail: true });
   if (inside.code === 0 && inside.stdout.trim() === "true") {
     // An existing clone must be ours (origin = raycast/extensions); never fetch into anything else.
-    const url = await git(["remote", "get-url", "origin"], { cwd: dir, allowFail: true });
+    // The configured URLs, not `remote get-url`, which applies url.*.insteadOf. Exactly one: a fetch
+    // uses the first of several, `config --get` reports the last.
+    const url = await cacheGit(["config", "--get-all", "remote.origin.url"], { cwd: dir, allowFail: true });
     if (url.code !== 0 || url.stdout.trim() !== UPSTREAM_URL)
       throw new RxError(`${dir} is a git repository whose origin is not ${UPSTREAM_URL}; remove it or set XDG_CACHE_HOME`, { id: "github" });
     return;
   }
   if (readdirSync(dir).some((n) => n !== ".rx-lock"))
     throw new RxError(`${dir} exists but is not the rx upstream clone; remove it or set XDG_CACHE_HOME`, { id: "github" });
-  await git(["init", "-q"], { cwd: dir });
-  await git(["remote", "add", "origin", UPSTREAM_URL], { cwd: dir });
-  await git(["config", "core.sparseCheckout", "true"], { cwd: dir });
-  await git(["sparse-checkout", "init", "--cone"], { cwd: dir });
+  await cacheGit(["init", "-q"], { cwd: dir });
+  await cacheGit(["remote", "add", "origin", UPSTREAM_URL], { cwd: dir });
+  await cacheGit(["config", "core.sparseCheckout", "true"], { cwd: dir });
+  await cacheGit(["sparse-checkout", "init", "--cone"], { cwd: dir });
 }
 
 let lockDepth = 0;

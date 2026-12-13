@@ -132,6 +132,12 @@ export function scanTree(ts, sf, file, groups) {
   /** @type {any[]} */
   const tags = [];
 
+  /** JSX, or a ternary with a JSX side (`a ? (b ? (<X/>) : null) : …`), through parentheses. @param {any} e @returns {boolean} */
+  const leadsToJsx = (e) => {
+    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    if (ts.isJsxElement(e) || ts.isJsxSelfClosingElement(e) || ts.isJsxFragment(e)) return true;
+    return ts.isConditionalExpression(e) && (leadsToJsx(e.whenTrue) || leadsToJsx(e.whenFalse));
+  };
   const visit = (/** @type {any} */ node) => {
     if (ts.isJsxElement(node) && tagName(node.openingElement) === "ActionPanel") panels.push({ node, kind: "panel", id: -1 });
     else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
@@ -139,10 +145,7 @@ export function scanTree(ts, sf, file, groups) {
       const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
       if (name !== null && TOAST_CALLS.has(name) && (name === "Toast" || ts.isCallExpression(node))) toasts.push({ node, kind: "toast", id: -1 });
     }
-    if (ts.isConditionalExpression(node) && ts.isParenthesizedExpression(node.whenTrue)) {
-      const inner = node.whenTrue.expression;
-      if (ts.isJsxElement(inner) || ts.isJsxSelfClosingElement(inner) || ts.isJsxFragment(inner)) ternaries.push(node);
-    }
+    if (ts.isConditionalExpression(node) && ts.isParenthesizedExpression(node.whenTrue) && leadsToJsx(node.whenTrue.expression)) ternaries.push(node);
     if (ts.isJsxAttribute(node) && propertyName(ts, node.name) === "shortcut" && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
       sites.push({ node, at: node.name.getStart(sf), op: "jsx" });
     } else if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && propertyName(ts, node.name) === "shortcut" && ts.isObjectLiteralExpression(node.parent)) {

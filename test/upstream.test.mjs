@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withTempDir } from "./helpers.mjs";
-import { _setUpstreamForTests, blobId, cachedUpstream, ensureUpstream, isPublished, lockHeld, upstreamDir, withUpstreamLock } from "../src/upstream.mjs";
+import { _setUpstreamForTests, blobId, cacheGit, cachedUpstream, ensureUpstream, isPublished, lockHeld, upstreamDir, withUpstreamLock } from "../src/upstream.mjs";
 import { RxError } from "../src/errors.mjs";
 import { extensionFiles, fakeUpstream, g } from "./upstream-fixtures.mjs";
 
@@ -105,6 +105,146 @@ test("ensureUpstream refuses to fetch into a directory that is not its own clone
     await g(foreign, ["init", "-q"]);
     await g(foreign, ["remote", "add", "origin", "https://example.com/other.git"]);
     await assert.rejects(ensureUpstream("alpha"), (e) => e instanceof RxError && e.id === "github" && /origin is not/.test(e.message));
+  });
+});
+
+test("ensureUpstream reuses its own clone when a url.*.insteadOf rule rewrites the origin URL", async () => {
+  // A global `url.git@github.com:.insteadOf https://github.com/` (an SSH-only setup) makes
+  // `git remote get-url origin` print the rewritten URL, so a check against it refused rx's own
+  // clone on every run after the first. The configured URL is what identifies the clone.
+  await withTempDir(async (dir) => {
+    process.env.XDG_CACHE_HOME = join(dir, "cache");
+    const up = await fakeUpstream(dir, { alpha: extensionFiles("alpha") });
+    _setUpstreamForTests({ url: up.url, probe: async () => true });
+    await ensureUpstream("alpha");
+    await g(upstreamDir(), ["config", `url.${up.bare}.insteadOf`, up.url]);
+    const rewritten = (await g(upstreamDir(), ["remote", "get-url", "origin"])).stdout;
+    assert.notEqual(rewritten, up.url, "the rule must actually rewrite the URL, or this test proves nothing");
+    const again = await ensureUpstream("alpha");
+    assert.equal(again.baseline, up.sha);
+  });
+});
+
+test("ensureUpstream reads the upstream URL itself, not where a global url.*.insteadOf rule sends it", async () => {
+  // Under an SSH rewrite the cache's fetches, including a partial clone's on-demand ones at
+  // checkout, went over SSH and failed whenever the SSH agent was locked, though they are anonymous
+  // public reads. Here the global rules point at nothing (a prefix one like https://github.com/,
+  // and one on the full URL), so only reads that ignore them succeed, on a fresh cache and again.
+  const ENV_KEYS = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"];
+  const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  await withTempDir(async (dir) => {
+    process.env.XDG_CACHE_HOME = join(dir, "cache");
+    const up = await fakeUpstream(dir, { alpha: extensionFiles("alpha") });
+    _setUpstreamForTests({ url: up.url, probe: async () => true });
+    const global = join(dir, "gitconfig");
+    // The http.* keys (a proxy, TLS certificates) still apply: some Macs reach GitHub only through them.
+    const http = `[http]\n\tproxy = http://proxy.invalid:3128\n[http "https://github.com/"]\n\tsslCAInfo = ${join(dir, "ca.pem")}\n`;
+    writeFileSync(global, `${http}[url "${join(dir, "nowhere")}/"]\n\tinsteadOf = file://${dir}/\n[url "${join(dir, "elsewhere")}"]\n\tinsteadOf = ${up.url}\n`);
+    process.env.GIT_CONFIG_GLOBAL = global;
+    // A git alias or wrapper can pass config through the environment too: the same rules apply.
+    process.env.GIT_CONFIG_PARAMETERS = `'url.${join(dir, "nowhere")}/.insteadof'='file://${dir}/' 'http.extraheader'='X-Env: 1'`;
+    Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.sslVerify", GIT_CONFIG_VALUE_0: "true" });
+    try {
+      assert.equal((await ensureUpstream("alpha")).baseline, up.sha);
+      assert.equal((await ensureUpstream("alpha")).baseline, up.sha);
+      const seen = (await cacheGit(["config", "--get-regexp", "^(http|url)\\."], { cwd: upstreamDir() })).stdout;
+      assert.equal(seen, [`http.proxy http://proxy.invalid:3128`, `http.https://github.com/.sslcainfo ${join(dir, "ca.pem")}`, "http.sslverify true", "http.extraheader X-Env: 1"].join("\n"));
+    } finally {
+      for (const k of ENV_KEYS) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  });
+});
+
+test("ensureUpstream ignores an inherited GIT_DIR, GIT_WORK_TREE and GIT_CONFIG: a decoy checkout is never touched", async () => {
+  // A hook or wrapper can export these. They outrank cwd, so the cache's forced checkout would
+  // land on that checkout (here one whose origin is even the upstream URL) and detach it.
+  const ENV_KEYS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG"];
+  const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  await withTempDir(async (dir) => {
+    process.env.XDG_CACHE_HOME = join(dir, "cache");
+    const up = await fakeUpstream(dir, { alpha: extensionFiles("alpha") });
+    _setUpstreamForTests({ url: up.url, probe: async () => true });
+    const decoy = join(dir, "decoy");
+    mkdirSync(decoy);
+    await g(decoy, ["init", "-q", "-b", "work"]);
+    writeFileSync(join(decoy, "mine.txt"), "committed\n");
+    await g(decoy, ["add", "mine.txt"]);
+    await g(decoy, ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"]);
+    await g(decoy, ["remote", "add", "origin", up.url]);
+    writeFileSync(join(decoy, "mine.txt"), "uncommitted edit\n");
+    const config = join(dir, "personal.gitconfig");
+    writeFileSync(config, "");
+    Object.assign(process.env, { GIT_DIR: join(decoy, ".git"), GIT_WORK_TREE: decoy, GIT_CONFIG: config });
+    try {
+      assert.equal((await ensureUpstream("alpha")).baseline, up.sha);
+      assert.equal((await ensureUpstream("alpha")).baseline, up.sha);
+    } finally {
+      for (const k of ENV_KEYS) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+    assert.equal(readFileSync(join(decoy, "mine.txt"), "utf8"), "uncommitted edit\n");
+    assert.equal((await g(decoy, ["symbolic-ref", "--short", "HEAD"])).stdout, "work");
+    assert.equal(readFileSync(config, "utf8"), "", "nothing written into the inherited GIT_CONFIG file");
+  });
+});
+
+test("ensureUpstream never adopts a parent checkout that holds the cache directory", async () => {
+  // XDG_CACHE_HOME inside a user's own raycast/extensions checkout: git discovery from the empty
+  // cache directory would find that checkout, whose origin passes, and the forced checkout would
+  // land on it. The cache must be its own repository.
+  await withTempDir(async (dir) => {
+    const up = await fakeUpstream(dir, { alpha: extensionFiles("alpha") });
+    _setUpstreamForTests({ url: up.url, probe: async () => true });
+    const parent = join(dir, "raycast:mine"); // a ":" once split a GIT_CEILING_DIRECTORIES boundary
+    mkdirSync(parent);
+    await g(parent, ["init", "-q", "-b", "work"]);
+    writeFileSync(join(parent, "mine.txt"), "committed\n");
+    await g(parent, ["add", "mine.txt"]);
+    await g(parent, ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"]);
+    await g(parent, ["remote", "add", "origin", up.url]);
+    writeFileSync(join(parent, "mine.txt"), "uncommitted edit\n");
+    process.env.XDG_CACHE_HOME = join(parent, "cache");
+    assert.equal((await ensureUpstream("alpha")).baseline, up.sha);
+    assert.equal((await ensureUpstream("alpha")).baseline, up.sha);
+    assert.equal(readFileSync(join(parent, "mine.txt"), "utf8"), "uncommitted edit\n");
+    assert.equal((await g(parent, ["symbolic-ref", "--short", "HEAD"])).stdout, "work");
+    assert.ok(existsSync(join(upstreamDir(), ".git")), "the cache is its own repository");
+  });
+});
+
+test("ensureUpstream works with a relative XDG_CACHE_HOME", async () => {
+  // The cache's GIT_DIR and GIT_WORK_TREE are read from inside the cache directory: relative ones
+  // would point somewhere else.
+  const cwd = process.cwd();
+  await withTempDir(async (dir) => {
+    const up = await fakeUpstream(dir, { alpha: extensionFiles("alpha") });
+    _setUpstreamForTests({ url: up.url, probe: async () => true });
+    process.chdir(dir);
+    process.env.XDG_CACHE_HOME = "rel-cache";
+    try {
+      assert.equal((await ensureUpstream("alpha")).baseline, up.sha);
+      assert.equal((await ensureUpstream("alpha")).baseline, up.sha);
+      assert.ok(existsSync(join(dir, "rel-cache", "raycast-harness", "upstream", ".git")));
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+});
+
+test("ensureUpstream refuses a cache whose origin has a second URL", async () => {
+  // A fetch uses the first URL and `config --get` reports the last: both must be the upstream's.
+  await withTempDir(async (dir) => {
+    process.env.XDG_CACHE_HOME = join(dir, "cache");
+    const up = await fakeUpstream(dir, { alpha: extensionFiles("alpha") });
+    _setUpstreamForTests({ url: up.url, probe: async () => true });
+    await ensureUpstream("alpha");
+    await g(upstreamDir(), ["remote", "set-url", "--add", "origin", up.url]);
+    await assert.rejects(ensureUpstream("alpha"), /whose origin is not/);
   });
 });
 

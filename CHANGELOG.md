@@ -2,11 +2,14 @@
 
 ## Unreleased
 
-rx now tells you to run `git init` when an extension is not in a git repository.
+`rx stale` works again when your git config sends GitHub over SSH, and three other fixes found while shipping.
 
 ### Fixed
 
+- `rx stale` reuses its `raycast/extensions` cache, and reads it over HTTPS, under an SSH `insteadOf` rule.
 - `rx stale`, `gates` and other commands that keep state name `git init` outside a git repository, not git's error.
+- `rx shortcuts check` treats a ternary nested in a ternary's parenthesized branch as exclusive.
+- `rx pr body --initial` accepts the draft's own checklist from `ray publish`, and names any missing line.
 
 ## 0.7.1
 

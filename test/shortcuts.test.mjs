@@ -512,6 +512,25 @@ test("parser scan: ternary exclusivity, repeated renders, nested and self-closin
   assert.equal(g2[nested[3].group].kind, "loose");
 });
 
+test("parser scan: a ternary whose parenthesized consequent is another ternary of JSX is exclusive", () => {
+  // The github extension's merge actions (raycast/extensions#34606): queue remove/add on one side,
+  // merge on the other, all on ⌘⇧⏎. The outer consequent is a conditional, not JSX.
+  const sc = '{ modifiers: ["cmd", "shift"], key: "enter" }';
+  const found = scanSource(
+    [
+      "export const v = (<ActionPanel>",
+      `  {queue ? (inQueue ? (<Action title="Remove" shortcut={${sc}} />) : can ? (<Action title="Add" shortcut={${sc}} />) : null) : can ? (<Action title="Merge" shortcut={${sc}} />) : null}`,
+      "</ActionPanel>);",
+    ].join("\n"),
+    "f.tsx",
+    [],
+    TS,
+  );
+  const by = Object.fromEntries(found.map((s) => [s.title, s]));
+  assert.ok(exclusive(by.Remove, by.Merge) && exclusive(by.Add, by.Merge), "outer sides");
+  assert.ok(exclusive(by.Remove, by.Add), "inner sides");
+});
+
 test("parser scan: text inside strings, JSX attribute text and regex literals is never a shortcut or a bracket (Codex, 2026-11-17)", () => {
   // A JSX string that shows a shortcut is text: the text scan reads it as a declaration.
   const jsx = 'export const v = <Detail markdown="Bind it with shortcut={Keyboard.Shortcut.Common.Copy}" />;\n';

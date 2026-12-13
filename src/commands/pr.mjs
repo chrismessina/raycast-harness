@@ -299,8 +299,12 @@ async function body({ args, results, log, cwd }) {
     const items = checklistItems(template);
     if (items.length === 0) throw new RxError(`the PR template at ${TEMPLATE_PATH} has no "## Checklist" items; cannot verify the body`, { id: "github" });
     const missing = missingChecklist(proposed, items);
-    if (missing.length) {
-      results.fail("pr-body-diff", `the proposed body lacks ${missing.length} of ${items.length} template checklist item(s) verbatim`, missing.map((t) => ({ text: t })));
+    // The untouched draft's own checklist also counts: `ray publish` may post an older template
+    // than upstream's current one, and that draft is Raycast's own CLI output. It must be at least
+    // as long as the current template, so a hand-made draft's shorter checklist authorizes nothing.
+    const draftItems = checklistItems(base);
+    if (missing.length && !(draftItems.length >= items.length && missingChecklist(proposed, draftItems).length === 0)) {
+      results.fail("pr-body-diff", `the proposed body lacks ${missing.length} of ${items.length} template checklist item(s) verbatim: ${missing.join(" | ")}`, missing.map((t) => ({ text: t })));
       results.na("pr-body-write", "nothing written");
       data.after = sha256(proposed);
       return { data };

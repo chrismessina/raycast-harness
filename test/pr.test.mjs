@@ -331,6 +331,33 @@ test("pr body --initial accepts a body equal to the oldest history entry (the PR
   });
 });
 
+test("pr body --initial accepts the untouched draft's own checklist when ray publish used an older template", async () => {
+  // @raycast/api 2.15.1's `ray publish` posts an older last item than upstream's template now holds
+  // (raycast/extensions#34595, #34606). The draft is Raycast's own CLI output, so its wording counts.
+  const items = checklistItems(TEMPLATE);
+  const old = "- [ ] I checked that assets used by the `README` are placed outside of the `metadata` folder";
+  const draftItems = [...items.slice(0, -1), old];
+  const draft = `## Description\n\n## Checklist\n\n${draftItems.join("\n")}\n`;
+  const { t, state } = fakeGitHub({ body: draft });
+  await withTempDir(async (dir) => {
+    const file = join(dir, "body.md");
+    writeFileSync(file, `## Description\n\nAdds Sample Ext.\n\n## Checklist\n\n${draftItems.join("\n")}\n`);
+    const r = await withFake(t, ["pr", "body", PR, "--initial", file, "--apply"]);
+    assert.equal(r.by["pr-body-diff"].verdict, "PASS", r.stdout);
+    assert.equal(state.patches.length, 1);
+    // Mixing the two lists is neither: FAIL, and the message names the missing line.
+    writeFileSync(file, `## Description\n\nx\n\n## Checklist\n\n${draftItems.slice(1).join("\n")}\n`);
+    const r2 = await withFake(fakeGitHub({ body: draft }).t, ["pr", "body", PR, "--initial", file]);
+    assert.equal(r2.by["pr-body-diff"].verdict, "FAIL");
+    assert.ok(r2.by["pr-body-diff"].message.includes(items[0]), r2.by["pr-body-diff"].message);
+    // A hand-made draft with a shorter checklist is not a Raycast template: it authorizes nothing.
+    const short = "## Description\n\n## Checklist\n\n- [ ] Add screenshots\n";
+    writeFileSync(file, `## Description\n\nx\n\n${short.slice(short.indexOf("## Checklist"))}`);
+    const r3 = await withFake(fakeGitHub({ body: short }).t, ["pr", "body", PR, "--initial", file]);
+    assert.equal(r3.by["pr-body-diff"].verdict, "FAIL");
+  });
+});
+
 test("pr body --initial refuses a body without Raycast's template checklist verbatim (fetched at run time)", async () => {
   const { t, state } = fakeGitHub();
   await withTempDir(async (dir) => {

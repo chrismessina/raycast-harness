@@ -29,10 +29,11 @@
 //     is checked for reserved bindings but never paired for collisions.
 //   - A `<ActionPanel>` built from an array `.map(...)` contributes each literal once.
 //   - Only the `cond ? (<A/>) : (<B/>)` ternary form (the consequent in parentheses) marks its two
-//     sides as mutually exclusive, and only when the scanner can see it runs once per panel: a
-//     ternary inside any arrow or `function` body, or any `for`/`while` body, that begins inside
-//     the panel (`items.map(…)`, `Array.from(items, mapper)`, a helper callback) may run once per
-//     item, so the pair stands. Callbacks are not classified; every one withholds exclusivity. `cond && <A/>` beside `!cond && <B/>` is
+//     sides as mutually exclusive (the TypeScript scan also accepts a parenthesized consequent that
+//     is itself such a ternary, `a ? (b ? (<A/>) : null) : (<C/>)`; the text scan does not), and
+//     only when the scanner can see it runs once per panel: a ternary inside any arrow or
+//     `function` body, or any `for`/`while` body, that begins inside the panel (`items.map(…)`,
+//     `Array.from(items, mapper)`, a helper callback) may run once per item, so the pair stands. Callbacks are not classified; every one withholds exclusivity. `cond && <A/>` beside `!cond && <B/>` is
 //     paired as if both render.
 //   - A props spread on an action (`<Action {...props} />`, `<ActionPanel.Submenu {...p}>`) and a
 //     composed component rendered as a panel child (`<ItemActions item={x} />`) may carry shortcuts
