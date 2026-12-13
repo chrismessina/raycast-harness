@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2
 
 `rx stale` works again when your git config sends GitHub over SSH, and four other fixes found while shipping.
 
