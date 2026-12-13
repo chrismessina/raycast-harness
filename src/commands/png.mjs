@@ -9,7 +9,7 @@
 //                                                          WARN  compare by eye, then record an audit disposition
 //                                                                (path, local hash, baseline = sha256 of the published bytes)
 //   LOCAL-ONLY   no published copy, or no --published      N/A   keep local
-//   OLDER-SHOT   differs; published equals a commit in this path's history
+//   OLDER-SHOT   differs; published equals a commit in this path's history (same bytes, or same pixels and metadata)
 //                                                          WARN  needs an audit disposition (path, local hash, baseline SHA)
 //   NOT-YOURS    differs; published matches nothing in this path's history
 //                                                          FAIL  needs a human: keeping local reverts someone's shot
@@ -246,6 +246,13 @@ export async function run({ args, root, results, log }) {
       log(`png: ${path}: comparing published copy with ${c.slice(0, 7)}\n`);
       const blob = await blobAt(rootDir, c, path);
       if (!blob) continue;
+      // Identical bytes are the same file, whatever the bit depth: no decoding, so the 16-bit
+      // concern (decoding to 8 bits merges distinct values) does not arise. comparePng never
+      // calls a 16-bit pair SAME-PIXELS, so without this a 16-bit published copy matched nothing.
+      if (blob.equals(pubBuf)) {
+        baseline = c;
+        break;
+      }
       try {
         if (comparePng(pubBuf, blob).outcome === "SAME-PIXELS") {
           baseline = c;

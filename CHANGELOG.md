@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-`rx stale` works again when your git config sends GitHub over SSH, and three other fixes found while shipping.
+`rx stale` works again when your git config sends GitHub over SSH, and four other fixes found while shipping.
 
 ### Fixed
 
@@ -10,6 +10,7 @@
 - `rx stale`, `gates` and other commands that keep state name `git init` outside a git repository, not git's error.
 - `rx shortcuts check` treats a ternary nested in a ternary's parenthesized branch as exclusive.
 - `rx pr body --initial` accepts the draft's own checklist from `ray publish`, and names any missing line.
+- `rx png` finds a 16-bit published copy in history when a commit holds the same bytes (OLDER-SHOT).
 
 ## 0.7.1
 

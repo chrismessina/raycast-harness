@@ -397,6 +397,31 @@ test("rx png: a 16-bit published copy is never dispositionable, even when it dec
   });
 });
 
+test("rx png: a 16-bit published copy byte-identical to a commit in this path's history is OLDER-SHOT at that commit", async () => {
+  // The bookface icon: published 16-bit, a mirror sync once committed those exact bytes, and the
+  // local file is now an 8-bit conversion. comparePng never calls a 16-bit pair SAME-PIXELS, but
+  // identical bytes involve no decoding, so the 16-bit concern does not apply.
+  await withTempDir(async (dir) => {
+    const ext = fakeExtension(dir, "ext", { icon: "extension-icon.png" });
+    mkdirSync(join(ext, "assets"));
+    mkdirSync(join(dir, "pub", "assets"), { recursive: true });
+    gitInit(ext);
+    writeFileSync(join(ext, "assets", "extension-icon.png"), png({ pixel: [1, 2, 3, 255] }));
+    gitCommit(ext, "initial");
+    const pub16 = png({ bitDepth: 16 });
+    writeFileSync(join(ext, "assets", "extension-icon.png"), pub16);
+    const synced = gitCommit(ext, "sync from upstream");
+    writeFileSync(join(ext, "assets", "extension-icon.png"), png());
+    gitCommit(ext, "convert to 8-bit");
+    writeFileSync(join(dir, "pub", "assets", "extension-icon.png"), pub16);
+    const r = await rx(["png", "--root", ext, "--published", join(dir, "pub"), "--json"], { cwd: dir });
+    const f = r.json.data.files.find((/** @type {any} */ x) => x.path === "assets/extension-icon.png");
+    assert.equal(f.outcome, "OLDER-SHOT", r.stdout);
+    assert.equal(f.baseline, synced);
+    assert.equal(r.json.results.find((/** @type {any} */ x) => x.details[0].file === "assets/extension-icon.png").verdict, "WARN");
+  });
+});
+
 test("rx png: differing metadata alone is UNDECIDED even with identical pixels", async () => {
   await withTempDir(async (dir) => {
     const ext = fakeExtension(dir, "ext");

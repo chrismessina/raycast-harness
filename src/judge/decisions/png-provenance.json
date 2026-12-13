@@ -112,6 +112,16 @@
       },
       "expected": "unclear",
       "source": "synthetic: no recorded incident; written from the OLDER-SHOT row (an old shot upstream restored) at raycast-extensions-skills:plugins/raycast-extensions/learnings/workflow-issues/ship-submission-incident-history.md:162"
+    },
+    {
+      "inputs": {
+        "file": "assets/extension-icon.png",
+        "pixels": "undecided",
+        "history": "matches-last-submitted",
+        "context": "The published icon is 16-bit and byte-identical to a mirror sync commit of the icon we last submitted (Raycast CI's re-encode of it); the local file is our own 8-bit conversion of that icon, made because rx rejects 16-bit files."
+      },
+      "expected": "ours-newer",
+      "source": "raycast-extensions-skills:plugins/raycast-extensions/skills/ship/SKILL.md:175"
     }
   ]
 }
