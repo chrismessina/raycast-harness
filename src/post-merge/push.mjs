@@ -61,16 +61,16 @@ export async function qualifyHead({ top, n, rows }) {
 
 /**
  * Push checks 1–3 (read only).
- * @param {{ top: string, branch: string, parent: string, planned: boolean, cleanupLine: string }} o
- *   `parent` is the cleanup commit's parent; `planned` when it does not exist yet (--dry-run);
- *   `cleanupLine` is its `<sha7> <subject>` detail ("planned" under --dry-run)
+ * @param {{ top: string, branch: string, parent: string, cleanup: string | null, cleanupLine: string }} o
+ *   `parent` is the cleanup commit's parent; `cleanup` is the cleanup commit, null while it is only
+ *   planned (--dry-run); `cleanupLine` is its `planned <subject>` detail then
  * @returns {Promise<PushPlan>}
  */
-export async function planPush({ top, branch, parent, planned, cleanupLine }) {
+export async function planPush({ top, branch, parent, cleanup, cleanupLine }) {
   const config = async (/** @type {string} */ key) => (await git(["config", "--get", key], { cwd: top, allowFail: true })).stdout.trim();
   const remote = await config(`branch.${branch}.remote`);
   const mergeRef = await config(`branch.${branch}.merge`);
-  if (!remote || !mergeRef || remote === ".") return { ...(await landingHint({ top, branch, parent, planned, cleanupLine, config })), target: null };
+  if (!remote || !mergeRef || remote === ".") return { ...(await landingHint({ top, branch, tip: cleanup ?? parent, planned: cleanup === null, cleanupLine, config })), target: null };
 
   const urls = await git(["remote", "get-url", "--push", "--all", remote], { cwd: top, allowFail: true });
   const list = urls.code === 0 ? urls.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
@@ -109,28 +109,30 @@ export async function planPush({ top, branch, parent, planned, cleanupLine }) {
 /**
  * A branch with no upstream, typically a local feature branch the release was published from: rx
  * pushes nothing (only the cleanup commit ever leaves on its own), but when a local `main` or
- * `master` tracks a remote branch and is an ancestor of the cleanup commit's parent, the N/A names
+ * `master` tracks a remote branch and has nothing the branch lacks (it is an ancestor of the branch's
+ * tip: the cleanup commit, or HEAD while that commit is only planned), the N/A names
  * the two commands that land the branch there: the push first, which the remote refuses unless it
  * fast-forwards, then the local branch's fast-forward, without switching branches. Refs are fully
  * qualified, so a branch starting with "+" cannot read as a forced refspec. Details list the commits
  * ahead of the LOCAL base; rx does not read the remote here, so the push sends only those the
  * remote lacks. While the cleanup commit is only planned (--dry-run), no command is printed.
- * @param {{ top: string, branch: string, parent: string, planned: boolean, cleanupLine: string, config: (key: string) => Promise<string> }} o
+ * @param {{ top: string, branch: string, tip: string, planned: boolean, cleanupLine: string, config: (key: string) => Promise<string> }} o
  * @returns {Promise<Omit<PushPlan, "target">>}
  */
-async function landingHint({ top, branch, parent, planned, cleanupLine, config }) {
+async function landingHint({ top, branch, tip, planned, cleanupLine, config }) {
   for (const base of ["main", "master"]) {
     if (base === branch) continue;
     const remote = await config(`branch.${base}.remote`);
     const mergeRef = await config(`branch.${base}.merge`);
     if (!remote || remote === "." || !mergeRef.startsWith("refs/heads/")) continue;
-    const ff = await git(["merge-base", "--is-ancestor", `refs/heads/${base}`, parent], { cwd: top, allowFail: true });
+    const ff = await git(["merge-base", "--is-ancestor", `refs/heads/${base}`, tip], { cwd: top, allowFail: true });
     if (ff.code !== 0) return { verdict: "N/A", message: `${branch} has no upstream branch, and ${base} has commits it lacks; push it yourself`, details: [] };
-    const log = await git(["-c", "log.showSignature=false", "log", "--no-decorate", "--format=%H%x09%s", `refs/heads/${base}..${parent}`], { cwd: top });
-    const details = [{ text: cleanupLine }, ...log.stdout.split("\n").filter(Boolean).map((l) => {
+    const log = await git(["-c", "log.showSignature=false", "log", "--no-decorate", "--format=%H%x09%s", `refs/heads/${base}..${tip}`], { cwd: top });
+    const commits = log.stdout.split("\n").filter(Boolean).map((l) => {
       const [sha, ...subject] = l.split("\t");
       return { text: `${sha.slice(0, 7)} ${subject.join("\t")}` };
-    })];
+    });
+    const details = planned ? [{ text: cleanupLine }, ...commits] : commits;
     const dest = mergeRef.slice("refs/heads/".length);
     const ahead = `${details.length} commit(s) ahead of local ${base}`;
     if (planned) return { verdict: "N/A", message: `${branch} has no upstream branch; would not push. Once rx post-merge without --dry-run has made the cleanup commit, it prints the commands that land the branch on ${remote}'s ${dest} (${ahead}, the cleanup commit included)`, details };

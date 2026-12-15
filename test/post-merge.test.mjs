@@ -1014,6 +1014,12 @@ test("post-merge-push: a local feature branch with no upstream names the two com
     const head = await rev(fx, "HEAD");
     assert.equal(await remoteMain(fx), head);
     assert.equal(await rev(fx, "main"), head);
+
+    // Run again once landed: local main now holds the whole branch, so nothing is ahead of it.
+    const again = await pm(fx, APPLY);
+    assert.equal(again.by["post-merge-push"].verdict, "N/A");
+    assert.equal(again.by["post-merge-push"].message, `feature/x has no upstream branch; not pushed. To land it on origin's main (0 commit(s) ahead of local main; the push sends only those origin lacks): ${cmd}`);
+    assert.deepEqual(again.by["post-merge-push"].details, []);
   });
   await withFixture({ key: "registered" }, async (fx) => {
     await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
