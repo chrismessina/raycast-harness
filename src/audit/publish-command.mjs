@@ -85,6 +85,20 @@ const SHAPE = new RegExp(String.raw`^[ \t]*(?:cd[ \t]+(${DIR})[ \t]*&&[ \t]*)?(n
 // is not a flag and not such a value must be `ready` itself, so `gh pr list --label ready` is not one.
 const READY_MENTIONS = [/\bpr(?:[ \t]+-\S+(?:[ \t]+[^\s-]\S*)?)*[ \t]+ready(?![\w-])/,/\bdraft[ \t]*=[ \t]*false\b/, /ready_for_review[ \t]*=/, /markpullrequestreadyforreview/];
 const PUBLISH_MENTION = /\bpublish\b/;
+/**
+ * `pull-contributions` as a whole word, read like `publish`: on the quote-stripped text, and any
+ * mention that is not an exact shape below blocks. Recognizing runners instead kept missing
+ * spellings (`npx</dev/null …`, `node …/bin/run.js …`; Codex, three rounds), so a search or an
+ * echo that names it is reworded, as a quoted publish is. Words that only contain it pass.
+ */
+const CONTRIBUTIONS_MENTION = /(?<![\w-])pull-contributions(?![\w-])/;
+/**
+ * The exact shapes of a pull-contributions run the guard can place: optionally one
+ * `cd <literal dir> &&` (the publish shape's directory forms), then `npx [-y|--yes]
+ * @raycast/api[@<version>]`, `npm run` or `ray`, then `pull-contributions`, optionally
+ * `--non-interactive`, then plain output redirections. Nothing else on the line.
+ */
+const CONTRIBUTIONS_SHAPE = new RegExp(String.raw`^[ \t]*(?:cd[ \t]+(${DIR})[ \t]*&&[ \t]*)?(?:npx(?:[ \t]+(?:-y|--yes))?[ \t]+@raycast/api(?:@[A-Za-z0-9._-]+)?|npm[ \t]+run|ray)[ \t]+pull-contributions(?:[ \t]+--non-interactive)?${REDIR}*[ \t]*$`);
 const STATE_MENTIONS = [/\.git\/rx(?![a-z0-9_.-])/, /raycast-harness\/attest\.key/];
 
 /**
@@ -239,7 +253,7 @@ function resolveDir(dir, cwd) {
 }
 
 /**
- * @typedef {{ kind: "ready" } | { kind: "state" } | { kind: "publish", dir: string, program: "npm" | "ray" } | { kind: "unknown", reason: string } | { kind: "other" }} CommandReading
+ * @typedef {{ kind: "ready" } | { kind: "state" } | { kind: "publish", dir: string, program: "npm" | "ray" } | { kind: "contributions", dir: string } | { kind: "unknown", reason: string } | { kind: "other" }} CommandReading
  */
 
 /**
@@ -251,7 +265,16 @@ function resolveDir(dir, cwd) {
 export function readCommand(command, cwd) {
   if (mentionsReady(command)) return { kind: "ready" };
   if (mentionsState(command)) return { kind: "state" };
-  if (!mentionsPublish(command)) return { kind: "other" };
+  if (!mentionsPublish(command)) {
+    // pull-contributions: only where it runs matters (never inside a raycast/extensions checkout),
+    // so only a shape whose directory the guard can read is placed; any other run blocks.
+    if (!CONTRIBUTIONS_MENTION.test(normalize(command))) return { kind: "other" };
+    const c = command.match(CONTRIBUTIONS_SHAPE);
+    if (!c) {
+      return { kind: "unknown", reason: "the guard reads a pull-contributions mention only as the whole command `npx @raycast/api@latest pull-contributions --non-interactive` (or `npm run` / `ray pull-contributions`), optionally after one `cd <absolute or ./ dir> &&` and before plain output redirections; write it that way (and keep the word pull-contributions out of other commands)" };
+    }
+    return { kind: "contributions", dir: c[1] ? resolveDir(c[1], cwd) : cwd };
+  }
   const m = command.match(SHAPE);
   if (!m) {
     return {

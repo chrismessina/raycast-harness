@@ -744,3 +744,84 @@ test("guard (2026-11-03 ruling): a publish that deletes a published AGENTS.md, h
     assert.equal(readFileSync(join(root, "AGENTS.md"), "utf8"), "# Agents\n\nMirror notes.\n", "the mirror keeps it");
   });
 });
+
+/** A raycast/extensions-shaped checkout with one extension, extensions/foo. @param {string} dir */
+async function monorepo(dir) {
+  const top = join(dir, "mono");
+  const ext = join(top, "extensions", "foo");
+  mkdirSync(ext, { recursive: true });
+  writeFileSync(join(ext, "package.json"), JSON.stringify({ name: "foo", commands: [] }));
+  await gitIn(top, ["init", "-q"]);
+  return { top, ext };
+}
+
+/** @param {string} s */
+const re = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+test("guard (2026-12-14): a publish or pull-contributions from inside a raycast/extensions checkout blocks before any receipt is read", async () => {
+  await withGatedEnv(async (dir) => {
+    const { top, ext } = await monorepo(dir);
+    for (const [command, cwd] of [[PUBLISH, ext], [`cd ${ext} && ${PUBLISH}`, dir], ["npx @raycast/api@latest pull-contributions --non-interactive", ext], [`cd ${ext} && npm run pull-contributions`, top]]) {
+      const r = await guard(bashPayload(command, cwd));
+      assert.equal(r.json.data.decision, "block", `${command}: ${r.stdout}`);
+      assert.match(guardResult(r).message, new RegExp(`${re(phys(ext))} is extensions/foo inside the raycast/extensions checkout ${re(phys(top))}`), command);
+      assert.equal(r.json.data.receipt, null, "no receipt is read");
+    }
+  });
+});
+
+test("guard (2026-12-14): pull-contributions from a standalone extension repo is allowed without a receipt; an unreadable cd blocks", async () => {
+  await withGatedEnv(async (dir) => {
+    const { root } = await buildGated(dir);
+    const ok = await guard(bashPayload("npx @raycast/api@latest pull-contributions --non-interactive", root));
+    assert.equal(ok.json.data.decision, "allow", ok.stdout);
+    const bad = await guard(bashPayload("cd ext && npx @raycast/api@latest pull-contributions --non-interactive", dir));
+    assert.equal(bad.json.data.decision, "block", bad.stdout);
+    assert.match(guardResult(bad).message, /pull-contributions/);
+  });
+});
+
+test("guard (Codex G-1, G-2): pull-contributions is read by exact shape; other runner spellings block, plain mentions pass", async () => {
+  await withGatedEnv(async (dir) => {
+    const { top, ext } = await monorepo(dir);
+    // Spellings that would run it somewhere the guard cannot see: blocked, whatever the cwd.
+    for (const command of [
+      "pushd ./extensions/foo && npx @raycast/api@latest pull-contributions --non-interactive",
+      "npm --prefix ./extensions/foo run pull-contributions",
+      "(cd ./extensions/foo && npx @raycast/api@latest pull-contributions)",
+      "npx @raycast/api@latest pull-contributions --non-interactive; npm test",
+    ]) {
+      const r = await guard(bashPayload(command, top));
+      assert.equal(r.json.data.decision, "block", `${command}: ${r.stdout}`);
+      assert.match(guardResult(r).message, /^cannot determine what this command runs: .*pull-contributions/, command);
+    }
+    // Any other whole-word mention blocks, as any other mention of publish does (Codex r3 REDESIGN:
+    // runner recognition kept missing spellings). Words that only contain it pass.
+    for (const command of ["git log --grep=pull-contributions", "echo pull-contributions", "npx</dev/null @raycast/api@latest pull-contributions --non-interactive", "node ./node_modules/@raycast/api/bin/run.js pull-contributions --non-interactive"]) {
+      const r = await guard(bashPayload(command, ext));
+      assert.equal(r.json.data.decision, "block", `${command}: ${r.stdout}`);
+      assert.match(guardResult(r).message, /^cannot determine what this command runs: .*pull-contributions/, command);
+    }
+    for (const command of ["rg -n pull-contributionsX .", "git log --grep=contributions"]) {
+      const r = await guard(bashPayload(command, ext));
+      assert.equal(r.json.data.decision, "allow", `${command}: ${r.stdout}`);
+    }
+    // The canonical shapes still resolve their directory.
+    for (const command of ["npx -y @raycast/api pull-contributions", "ray pull-contributions --non-interactive", `cd ${ext} && npx @raycast/api@2.16.2 pull-contributions --non-interactive 2>&1`]) {
+      const r = await guard(bashPayload(command, ext));
+      assert.equal(r.json.data.decision, "block", `${command}: ${r.stdout}`);
+      assert.match(guardResult(r).message, /inside the raycast\/extensions checkout/, command);
+    }
+  });
+});
+
+test("guard (Codex G-1 r2): a path-qualified runner is a runner; a quoted runner mention blocks as a quoted publish does", async () => {
+  await withGatedEnv(async (dir) => {
+    const { ext } = await monorepo(dir);
+    for (const command of ["./node_modules/.bin/ray pull-contributions --non-interactive", "/usr/local/bin/npx @raycast/api pull-contributions", 'echo "npm run pull-contributions"']) {
+      const r = await guard(bashPayload(command, ext));
+      assert.equal(r.json.data.decision, "block", `${command}: ${r.stdout}`);
+      assert.match(guardResult(r).message, /^cannot determine what this command runs: .*pull-contributions/, command);
+    }
+  });
+});

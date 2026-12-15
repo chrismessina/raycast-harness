@@ -258,9 +258,13 @@ export async function cacheGit(args, opts) {
     const nl = entry.indexOf("\n");
     http.push(nl === -1 ? [entry, "true"] : [entry.slice(0, nl), entry.slice(nl + 1)]);
   }
+  // No automatic maintenance or gc in the cache: it is a shallow, partial clone, the shape in which
+  // git before 2.55 piled up detached maintenance runs (the 2026-12-08 git storm). Environment
+  // config outranks the clone's own, so this holds for a clone made before this line existed.
+  const entries = [...http, ["maintenance.auto", "false"], ["gc.auto", "0"]];
   /** @type {NodeJS.ProcessEnv} */
-  const env = { ...gitEnvOnly(TRANSPORT_ENV), ...repo, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: String(http.length) };
-  http.forEach(([k, v], i) => { env[`GIT_CONFIG_KEY_${i}`] = k; env[`GIT_CONFIG_VALUE_${i}`] = v; });
+  const env = { ...gitEnvOnly(TRANSPORT_ENV), ...repo, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([k, v], i) => { env[`GIT_CONFIG_KEY_${i}`] = k; env[`GIT_CONFIG_VALUE_${i}`] = v; });
   return git(args, { ...opts, env });
 }
 

@@ -292,3 +292,13 @@ test("withUpstreamLock: exclusive across holders, reentrant within one, released
     }
   });
 });
+
+test("cacheGit: automatic maintenance and gc are off in rx's cache whatever the repository or environment says (2026-12-08 git storm)", async () => {
+  await withTempDir(async (dir) => {
+    await g(dir, ["init", "-q"]);
+    await g(dir, ["config", "maintenance.auto", "true"]);
+    await g(dir, ["config", "gc.auto", "6700"]);
+    assert.equal((await cacheGit(["config", "--type=bool", "--get", "maintenance.auto"], { cwd: dir })).stdout, "false");
+    assert.equal((await cacheGit(["config", "--type=int", "--get", "gc.auto"], { cwd: dir })).stdout, "0");
+  });
+});

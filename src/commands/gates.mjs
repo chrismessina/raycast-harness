@@ -32,6 +32,7 @@
 // stale's (GitHub API, git fetch), api-floor's optional npm read, and whatever the project's own
 // build and lint scripts do.
 
+import { forkGitVerdict, readForkGit } from "../fork-git.mjs";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { attest, loadOrCreateKey } from "../attest.mjs";
@@ -90,6 +91,7 @@ export const spec = {
     ...scan.spec.checks,
     ...preflight.spec.checks,
     ...apiFloor.spec.checks,
+    "gates-fork-git": "the git on PATH is 2.55 or later, or ray's managed fork (~/.config/raycast/public-extensions-fork) has maintenance.auto false and gc.auto 0; otherwise FAIL, no receipt (the 2026-12-08 git storm: git before 2.55 piles up detached maintenance runs there)",
     "gates-tree-changed": "the payload, HEAD, publish range, preset and forbidden list are the same after the steps as before them (a build or lint that writes into the payload is a FAIL; no receipt)",
     "gates-rules-changed": { description: "the Greptile rules in use when the receipt is written are the snapshot the greptile-rules step reported and stamped (FAIL, no receipt, when another rx greptile update installed a copy while gates ran; ERROR when the rules can no longer be loaded)", levels: ["PASS", "FAIL", "ERROR"] },
     build: "`npm run build` exits 0 (first error lines in details on FAIL)",
@@ -369,6 +371,10 @@ export async function run(ctx) {
     await toolStep(name, root, r, env, log);
     record(name, r);
   }
+
+  // The git ray's submission will run in its managed fork (src/fork-git.mjs).
+  const forkGit = forkGitVerdict(await readForkGit());
+  results.add(forkGit.verdict, "gates-fork-git", forkGit.message, forkGit.details);
 
   // 5. Fingerprint again; a step that changed the tree fails the run (the baseline field is the
   //    one legitimate change: stale records it during the run).

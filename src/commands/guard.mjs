@@ -26,6 +26,13 @@
 //             and evidence (src/audit/evaluate.mjs), never read from its `blocking` list — has no
 //             blocking reason. Anything else blocks with one sentence naming what is missing or
 //             stale.
+//   contributions  the command mentions `pull-contributions` (whole word, quotes removed; not
+//             `publish`)
+//             as one exact shape (src/audit/publish-command.mjs): its directory is the leading
+//             `cd <literal dir> &&`, else the payload's cwd; any other mention → unknown.
+//             Allowed without a receipt, except from a raycast/extensions checkout (below).
+//   monorepo  a publish or pull-contributions whose extension root is `extensions/<name>` right
+//             below the nearest `.git`: blocked before any receipt is read (monorepoOf).
 //   unknown   the command's text mentions the word `publish` but is not one of those shapes
 //             (`npm run "publish"`, `npx ray publish`, `FOO=1 npm run publish`, `(cd x); npm run
 //             publish`, `git commit -m "ray publish"`, …): blocked, "write it as a plain command".
@@ -72,7 +79,7 @@
 // N/A (not a publish or ready command) and exits per the verdict, for tests and diagnosis.
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { inspectKey, verifyAttestation } from "../attest.mjs";
 import { RxError } from "../errors.mjs";
 import { resolveRoot } from "../root.mjs";
@@ -121,6 +128,23 @@ export function denyDocument(reason) {
  */
 function isMissing(e, path) {
   return /** @type {NodeJS.ErrnoException} */ (e).code === "ENOENT" || !existsSync(path);
+}
+
+/**
+ * The raycast/extensions checkout `root` sits in, when it does: the nearest directory at or above
+ * `root` holding a `.git` (a directory, or a file for a worktree), with `root` at `extensions/<name>`
+ * below it. Layout, not remote names: a renamed fork, a worktree or a checkout with no origin counts.
+ * @param {string} root a physical extension root
+ * @returns {{ top: string, rel: string } | null}
+ */
+export function monorepoOf(root) {
+  for (let d = root; ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) {
+      const rel = relative(d, root).split(sep).join("/");
+      return /^extensions\/[^/]+$/.test(rel) ? { top: d, rel } : null;
+    }
+    if (dirname(d) === d) return null;
+  }
 }
 
 /**
@@ -323,6 +347,7 @@ export async function decide(payload, version) {
   if (read.kind === "state") return { decision: "block", guarded: true, reason: "rx state is written only by rx: this command mentions .git/rx or the rx attestation key; use rx gates / rx audit record to write it and rx audit show to read it", ...none };
   if (read.kind === "unknown") return { decision: "block", guarded: true, reason: `cannot determine what this command runs: ${read.reason}`, ...none };
   if (read.kind === "other") return { decision: "allow", guarded: false, reason: "not a publish or ready command", ...none };
+  const verb = read.kind === "contributions" ? "pull-contributions" : "publish";
 
   // The directory bash would publish from, physically: a `cd` into a symlink lands in the target's
   // repository, and the lexical parent of a symlink is not where npm looks for package.json. A
@@ -333,18 +358,25 @@ export async function decide(payload, version) {
   try {
     target = statSync(read.dir);
   } catch (e) {
-    if (isMissing(e, read.dir)) return { decision: "block", guarded: true, reason: `publish blocked: the directory ${read.dir} does not exist`, ...none };
+    if (isMissing(e, read.dir)) return { decision: "block", guarded: true, reason: `${verb} blocked: the directory ${read.dir} does not exist`, ...none };
     throw e;
   }
-  if (!target.isDirectory()) return { decision: "block", guarded: true, reason: `publish blocked: the cd target ${read.dir} is not a directory`, ...none };
+  if (!target.isDirectory()) return { decision: "block", guarded: true, reason: `${verb} blocked: the cd target ${read.dir} is not a directory`, ...none };
   const dir = realpathSync(read.dir);
   /** @type {string} */
   let root;
   try {
     root = physicalRoot(dir);
   } catch (e) {
+    if (read.kind === "contributions") return { decision: "allow", guarded: false, reason: `pull-contributions outside an extension root (${dir}); nothing to guard`, ...none };
     return { decision: "block", guarded: true, reason: `publish blocked: no extension root resolves from ${dir} (${/** @type {Error} */ (e).message}); run rx gates from the extension and publish from there`, ...none };
   }
+  // ray's submission and pull-contributions treat the repository as the extension's own history:
+  // inside a raycast/extensions checkout they fall back to its 2021 root commit and tag the
+  // monorepo (extensions-sparse, 2026-08-07 and 2026-10-30). Never from there.
+  const mono = monorepoOf(root);
+  if (mono) return { decision: "block", guarded: true, reason: `${verb} blocked: ${root} is ${mono.rel} inside the raycast/extensions checkout ${mono.top}; ray ${verb} works only from a standalone repository of the extension (the mirror, or its own local repo)`, ...none, roots: [root] };
+  if (read.kind === "contributions") return { decision: "allow", guarded: false, reason: `pull-contributions from ${root}, a standalone repository`, ...none };
   const check = await checkRoot(root, version);
   const rest = { command, path: null, roots: [root], receipt: check.receipt, audit: check.audit, fingerprint: check.fingerprint };
   if (!check.ok) return { decision: "block", guarded: true, reason: `publish of ${root} blocked: ${check.reason}`, ...rest };
