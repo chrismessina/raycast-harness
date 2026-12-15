@@ -1,13 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.7.3
+
+`rx contributions --commit` checks a merge you already committed, and rx keeps `ray` out of raycast/extensions checkouts and away from the git maintenance storm.
+
+### New
+
+- `rx contributions --commit <rev>` checks a merge you already committed.
+- `rx post-merge` prints the commands that land a local feature branch on the mirror's main.
+- `rx gates` FAILs `gates-fork-git` when git predates 2.55 and ray's fork runs automatic maintenance.
+
+### Changed
+
+- `rx guard` blocks `ray publish` and `pull-contributions` inside a raycast/extensions checkout.
 
 ### Fixed
 
-- `rx contributions` fails a file git merged without a conflict into something neither side holds when the incoming side is the published copy (`contribution-result`), and checks a merge already committed with `--commit <rev>`.
-- `rx post-merge` on a local feature branch with no upstream, once its cleanup commit exists and local `main` (or else `master`) tracks a remote branch and has nothing the feature branch lacks, prints the two commands that land the branch on that upstream and lists the commits ahead of that local branch, instead of "push it yourself". A dry run that only plans the cleanup commit prints no command.
-- `rx guard` blocks `npm run publish`, `ray publish` and `pull-contributions` from inside a raycast/extensions checkout, which ray treats as the extension's own history.
-- `rx gates` FAILs (`gates-fork-git`) when the git on PATH predates 2.55 and ray's managed fork still has automatic maintenance on (the 2026-12-08 git storm), and rx's own upstream cache never runs automatic maintenance or gc.
+- `rx contributions` FAILs non-CHANGELOG composites when incoming matches published (`contribution-result`).
+- rx's `raycast/extensions` cache no longer runs git's automatic maintenance or gc.
 
 ## 0.7.2
 
