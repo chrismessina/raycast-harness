@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `rx contributions` fails a file git merged without a conflict into something neither side holds when the incoming side is the published copy (`contribution-result`), and checks a merge already committed with `--commit <rev>`.
+
 ## 0.7.2
 
 `rx stale` works again when your git config sends GitHub over SSH, and four other fixes found while shipping.

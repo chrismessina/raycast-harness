@@ -46,7 +46,7 @@ Silence is never a pass. Unknown arguments are an `ERROR`. `--json` (an alias of
 | `rx png` | pixel and color-metadata comparison of screenshots and icons with the published copies (read-only) |
 | `rx scan` | finds forbidden example values in files, file names, commit messages and PR text |
 | `rx changelog` | placeholder, history and bullet checks; rebuilds the CHANGELOG during a merge |
-| `rx contributions` | during a pull-contributions merge: which conflicted files carry a real contribution |
+| `rx contributions` | during or after a pull-contributions merge: which conflicted files carry a real contribution, and which files git merged into neither side |
 | `rx api-floor` | `@raycast/api` floor and currency, policy from the preset |
 | `rx api-diff` | what changed between two published `@raycast/api` versions: files, `types/index.d.ts` diff, CLI commands and flags |
 | `rx gates` | runs the gates in order and writes a fingerprinted receipt |

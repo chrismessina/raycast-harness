@@ -175,7 +175,7 @@ rx pr files <N> --extension <name> [--preset <file>]      # FAIL on any file out
 rx pr verify <N> --author <login> --extension <name>      # author, head branch, draft, open, base
 ```
 
-During a pull-contributions merge in your own repo, `rx contributions --published "$PUB"` says which conflicted files carry a real contribution and which are the published copy coming back.
+During a pull-contributions merge in your own repo, `rx contributions --published "$PUB"` says which conflicted files carry a real contribution and which are the published copy coming back, and fails a file whose incoming side is the published copy when the merged result matches neither side (CHANGELOG.md is left to `rx changelog`; a contributor's change is listed for reading, not failed). The check compares each path on its own and does not follow renames. A hand edit staged inside the merge fails the same way, so make deliberate edits in a commit after the merge. Once the merge is committed (a merge with no conflict commits at once), check it with `--commit HEAD`, or `--commit <merge>` when follow-up commits sit on top.
 
 ### Drive Greptile rounds
 

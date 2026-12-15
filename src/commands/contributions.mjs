@@ -7,36 +7,51 @@
 // holds. CHANGELOG containment (every incoming heading already in ours, bodies equal) decides only
 // CHANGELOG.md. Path sets are compared in both directions and a missing object is an ERROR, never
 // silence.
+//
+// `contribution-result` checks what git merged without a conflict, one path at a time. A path whose
+// incoming side is the published copy and whose result matches neither ours nor incoming is a
+// COMPOSITE (google-search #35068: package.json auto-merged into a file neither side held). The
+// test is per path: it does not trace renames, and a path whose incoming side carries a
+// contributor's change is listed for a hand read, not proven clean. `--commit <merge>` runs it on a merge already committed: a
+// pull-contributions merge with no conflict commits at once and leaves no MERGE_HEAD.
 
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseChangelog, sameEntry, stampProblem } from "../changelog/parse.mjs";
 import { RxError } from "../errors.mjs";
 import { run as exec } from "../exec.mjs";
 import { git, topLevel } from "../git.mjs";
+import { sideType } from "../post-merge/github.mjs";
+import { gitFileMode, sameSide, sideText } from "../post-merge/sides.mjs";
 import { withPublishedCopy } from "../published-copy.mjs";
-import { skipSegment } from "../upstream.mjs";
+import { blobId, skipSegment } from "../upstream.mjs";
 
 /** @type {import("../cli.mjs").CommandSpec} */
 export const spec = {
   name: "contributions",
-  summary: "during a pull-contributions merge: is each conflicted file a real contribution, or the published copy coming back?",
+  summary: "during or after a pull-contributions merge: is each conflicted file a real contribution, or the published copy coming back, and did git merge published content into ours on its own?",
   root: "required",
   flags: {
     "--root": { type: "string", value: "<dir>", help: "extension root (inside a standalone or monorepo checkout)" },
     "--published": { type: "string", value: "<dir>", required: true, help: "the published copy of the extension (rx stale's publishedDir)" },
+    "--commit": { type: "string", value: "<rev>", help: "check a merge already committed (parent 1 = ours, parent 2 = incoming) instead of the merge in progress" },
   },
   network: "none",
   state: "none",
   checks: {
-    contributions: { description: "ERROR: no merge in progress, --published missing or empty, or a missing object (never silence)", levels: ["ERROR"] },
-    contribution: "one per conflicted path: OURS-SAFE (incoming == published; PASS) or REAL-CONTRIBUTION (FAIL); N/A when nothing is conflicted",
+    contributions: { description: "ERROR: no merge in progress (and no --commit), --commit not a two-parent merge, --published missing or empty, or a missing object (never silence)", levels: ["ERROR"] },
+    contribution: "one per conflicted path: OURS-SAFE (incoming == published; PASS) or REAL-CONTRIBUTION (FAIL); N/A when nothing is conflicted, or with --commit",
+    "contribution-result": { description: "FAIL (COMPOSITE) when a path's result (the index, or --commit's tree) matches neither ours nor incoming, incoming is the published copy, and the path is not CHANGELOG.md (a per-path test: renames are not traced); FAIL when a merged path has unstaged changes; PASS otherwise, every result that differs from ours in details", levels: ["PASS", "FAIL"] },
     "contribution-branch": { description: "WARN when a leftover ext/<name> branch (or MERGE_HEAD) adds only raycastbot's CHANGELOG date stamp (proven by content); PASS otherwise, each rejected candidate's reason in details", levels: ["PASS", "WARN"] },
   },
   data: {
     extension: "string — the extension subtree relative to the repository top level ('' when standalone)",
-    conflicted: "[{ path, outcome, ours, incoming, published }] — blob ids (null when a side lacks the path)",
-    incomingTree: "{ onlyIncoming: string[], onlyPublished: string[], differing: string[] } — MERGE_HEAD's extension subtree versus --published, both directions",
+    mode: "'merge' (MERGE_HEAD in progress) | 'commit' (--commit)",
+    ours: "string — the ours commit (HEAD, or --commit's parent 1)",
+    incoming: "string — the incoming commit (MERGE_HEAD, or --commit's parent 2)",
+    conflicted: "[{ path, outcome, ours, incoming, published }] — blob ids (null when a side lacks the path); empty with --commit",
+    result: "[{ path, outcome, ours, incoming, published, result }] — every merged path whose result differs from ours; outcome COMPOSITE | TOOK-PUBLISHED | CHANGELOG-DELEGATED | CONTRIBUTION-MERGED (equality labels: they say which sides the result equals, not how it got there); sides are { type, mode, blob } or null",
+    incomingTree: "{ onlyIncoming: string[], onlyPublished: string[], differing: string[] } — the incoming side's extension subtree (MERGE_HEAD, or --commit's parent 2) versus --published, both directions",
     leftoverBranch: "{ name, commit } | null",
   },
 };
@@ -49,22 +64,24 @@ export async function run({ results, root, args }) {
   // The published copy normally lives in the shared upstream cache; the published-copy service
   // holds its lock for the whole comparison so a concurrent fetch cannot swap the tree under this
   // read. A directory outside the cache is neither locked nor refreshed.
-  return withPublishedCopy({ directory: publishedDir }, (copy) => decide(dir, /** @type {string} */ (copy.directory), results));
+  const commitRev = typeof args.flags["--commit"] === "string" ? args.flags["--commit"] : null;
+  return withPublishedCopy({ directory: publishedDir }, (copy) => decide(dir, /** @type {string} */ (copy.directory), commitRev, results));
 }
 
 /**
- * @param {string} dir @param {string} publishedDir @param {import("../verdict.mjs").Results} results
+ * @param {string} dir @param {string} publishedDir @param {string | null} commitRev
+ * @param {import("../verdict.mjs").Results} results
  * @returns {Promise<import("../cli.mjs").CommandOutput>}
  */
-async function decide(dir, publishedDir, results) {
+async function decide(dir, publishedDir, commitRev, results) {
   const top = realpathSync(await topLevel(dir));
   const prefix = relative(top, realpathSync(dir)).split("\\").join("/");
-  const mh = await git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: dir, allowFail: true });
-  if (mh.code !== 0) throw new RxError("no merge in progress (no MERGE_HEAD); run pull-contributions first", { id: "contributions" });
+  const refs = await mergeSides(dir, commitRev);
   const name = readName(dir);
 
-  // Conflicted paths under the extension subtree, relative to the extension root.
-  const unmerged = await git(["ls-files", "-u", "-z", "--", "."], { cwd: dir });
+  // Conflicted paths under the extension subtree, relative to the extension root (none with
+  // --commit: a commit does not record which paths conflicted).
+  const unmerged = refs.mode === "merge" ? await git(["ls-files", "-u", "-z", "--", "."], { cwd: dir }) : { stdout: "" };
   /** @type {Map<string, Record<number, string>>} path → stage → blob */
   const stages = new Map();
   for (const rec of unmerged.stdout.split("\0")) {
@@ -80,11 +97,13 @@ async function decide(dir, publishedDir, results) {
   const conflicted = [...stages.keys()].sort();
 
   // Whole-tree comparison of MERGE_HEAD's extension subtree with the published copy, both directions.
-  const incomingTree = await treeDiff(dir, prefix, publishedDir);
+  const incomingTree = await treeDiff(dir, prefix, publishedDir, refs.incoming);
 
   /** @type {Array<{ path: string, outcome: string, ours: string | null, incoming: string | null, published: string | null }>} */
   const rows = [];
-  if (!conflicted.length) {
+  if (refs.mode === "commit") {
+    results.na("contribution", `conflicts are not recorded in a commit; contribution-result checks every path of ${refs.commit?.slice(0, 12)}`);
+  } else if (!conflicted.length) {
     const same = !incomingTree.onlyIncoming.length && !incomingTree.onlyPublished.length && !incomingTree.differing.length;
     results.na("contribution", `no conflicted paths under ${prefix || "the extension root"}${same ? "; MERGE_HEAD's extension tree equals the published copy" : `; MERGE_HEAD's extension tree differs from published (${incomingTree.differing.length} differing, ${incomingTree.onlyIncoming.length} only incoming, ${incomingTree.onlyPublished.length} only published)`}`);
   }
@@ -94,7 +113,7 @@ async function decide(dir, publishedDir, results) {
     const incoming = s[3] ?? null;
     if (!incoming) throw new RxError(`${path}: no incoming (MERGE_HEAD) object; a delete/modify conflict needs a hand decision`, { id: "contributions" });
     const pubFile = join(publishedDir, path);
-    const published = existsSync(pubFile) && statSync(pubFile).isFile() ? await hashAsPath(dir, path, pubFile) : null;
+    const published = existsSync(pubFile) && statSync(pubFile).isFile() ? await publishedBlob(dir, path, pubFile, incoming) : null;
     let outcome;
     let text;
     if (published && incoming === published) {
@@ -111,11 +130,169 @@ async function decide(dir, publishedDir, results) {
     results.add(outcome === "OURS-SAFE" ? "PASS" : "FAIL", "contribution", outcome === "OURS-SAFE" ? "taking ours discards nothing the contributor wrote" : "a real contribution: reconcile this file by hand, never --ours", [{ file: path, text }]);
   }
 
-  const { stamp, rejected } = await leftoverBranch(dir, name, prefix);
+  const result = await checkResult(dir, publishedDir, refs, new Set(conflicted), results);
+
+  const { stamp, rejected } = await leftoverBranch(dir, name, prefix, refs);
   if (stamp) results.warn("contribution-branch", `${stamp.name} adds only raycastbot's CHANGELOG date stamp (${stamp.commit.slice(0, 12)}): a merged PR's leftover, not new work`);
   else results.pass("contribution-branch", `no leftover ext/${name} branch carrying only a bot date stamp`, rejected.map((text) => ({ text })));
 
-  return { data: { extension: prefix, conflicted: rows, incomingTree, leftoverBranch: stamp } };
+  return { data: { extension: prefix, mode: refs.mode, ours: refs.ours, incoming: refs.incoming, conflicted: rows, result, incomingTree, leftoverBranch: stamp } };
+}
+
+/** @typedef {{ mode: "merge" | "commit", commit: string | null, ours: string, incoming: string }} MergeSides */
+
+/**
+ * The two sides of the merge: HEAD and MERGE_HEAD while it is in progress, or `--commit`'s two
+ * parents once it is committed. Anything else is ERROR contributions.
+ * @param {string} dir @param {string | null} commitRev
+ * @returns {Promise<MergeSides>}
+ */
+async function mergeSides(dir, commitRev) {
+  if (commitRev !== null) {
+    const c = await git(["rev-parse", "-q", "--verify", `${commitRev}^{commit}`], { cwd: dir, allowFail: true });
+    if (c.code !== 0) throw new RxError(`--commit ${commitRev} is not a commit`, { id: "contributions" });
+    const commit = c.stdout.trim();
+    const pl = await git(["rev-list", "--parents", "-n", "1", commit], { cwd: dir, allowFail: true });
+    if (pl.code !== 0) throw new RxError(`--commit ${commitRev}: cannot read its parents: ${pl.stderr.trim().split("\n")[0] ?? ""}`, { id: "contributions" });
+    const parents = pl.stdout.trim().split(" ").slice(1);
+    if (parents.length !== 2) throw new RxError(`--commit ${commitRev} (${commit.slice(0, 12)}) is not a two-parent merge (${parents.length} parent${parents.length === 1 ? "" : "s"})`, { id: "contributions" });
+    return { mode: "commit", commit, ours: parents[0], incoming: parents[1] };
+  }
+  const mh = await git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: dir, allowFail: true });
+  if (mh.code !== 0) throw new RxError("no merge in progress (no MERGE_HEAD); run pull-contributions first, or pass --commit <merge> to check a merge it already committed", { id: "contributions" });
+  const ours = (await git(["rev-parse", "--verify", "HEAD^{commit}"], { cwd: dir })).stdout.trim();
+  return { mode: "merge", commit: null, ours, incoming: mh.stdout.trim() };
+}
+
+/** @typedef {import("../post-merge/github.mjs").Side} Side */
+
+/**
+ * `contribution-result`: every path under the extension (minus ray's skip list and the paths
+ * still conflicted) whose merged result differs from ours, classified by its incoming side
+ * against the published copy. Sides are compared as `{ type, mode, blob }`. In merge mode the
+ * result is the stage-0 index, and unstaged changes to merged paths FAIL, so the check never
+ * reads a tree other than the one about to be committed.
+ * @param {string} dir @param {string} publishedDir @param {MergeSides} refs @param {Set<string>} conflicted
+ * @param {import("../verdict.mjs").Results} results
+ */
+async function checkResult(dir, publishedDir, refs, conflicted, results) {
+  const ours = await listTree(dir, refs.ours);
+  const incoming = await listTree(dir, refs.incoming);
+  const merged = refs.mode === "commit" ? await listTree(dir, /** @type {string} */ (refs.commit)) : await listIndex(dir);
+  if (refs.mode === "merge") {
+    const d = await git(["diff", "--relative", "--name-only", "-z", "--", "."], { cwd: dir });
+    const unstaged = d.stdout.split("\0").filter((p) => p && !conflicted.has(p) && !p.split("/").some(skipSegment)).sort();
+    if (unstaged.length) results.fail("contribution-result", `${unstaged.length} merged path${unstaged.length === 1 ? " has" : "s have"} unstaged changes: this check reads the index, so stage or discard them and run it again`, unstaged.map((file) => ({ file, text: "unstaged change" })));
+  }
+  const ours12 = refs.ours.slice(0, 12);
+  /** @type {Array<{ path: string, outcome: string, ours: Side | null, incoming: Side | null, published: Side | null, result: Side | null }>} */
+  const rows = [];
+  /** @type {import("../verdict.mjs").Detail[]} */
+  const composite = [];
+  /** @type {import("../verdict.mjs").Detail[]} */
+  const other = [];
+  const paths = [...new Set([...ours.keys(), ...incoming.keys(), ...merged.keys()])].filter((p) => !conflicted.has(p)).sort();
+  for (const path of paths) {
+    const o = ours.get(path) ?? null;
+    const i = incoming.get(path) ?? null;
+    const res = merged.get(path) ?? null;
+    if (sameSide(res, o)) continue;
+    const published = await publishedSide(dir, publishedDir, path, i);
+    let outcome;
+    let text;
+    if (!sameSide(i, published)) {
+      outcome = "CONTRIBUTION-MERGED";
+      text = `CONTRIBUTION-MERGED result ${sideText(res)}; incoming ${sideText(i)} != published ${sideText(published)}: incoming is not the published copy, so this is a contributor's change: read it by hand`;
+    } else if (sameSide(res, i)) {
+      outcome = "TOOK-PUBLISHED";
+      text = `TOOK-PUBLISHED result == incoming == published ${sideText(res)}, over ours ${sideText(o)}`;
+    } else if (path === "CHANGELOG.md") {
+      outcome = "CHANGELOG-DELEGATED";
+      text = `CHANGELOG-DELEGATED result ${sideText(res)} matches neither ours ${sideText(o)} nor incoming ${sideText(i)}; CHANGELOG.md is judged by rx changelog --published (changelog-history), not here`;
+    } else {
+      outcome = "COMPOSITE";
+      // Restoring ours where ours has no such path is removing it; a checkout of it would fail.
+      const restore = o ? `git checkout ${ours12} -- ${path}` : `git rm --cached -- ${path}; ours has no such path`;
+      text = `COMPOSITE result ${sideText(res)} matches neither ours ${sideText(o)} nor incoming ${sideText(i)}, and incoming is the published copy: review the delta against ours, and restore ours (${restore}) only once ours is shown to supersede it`;
+    }
+    rows.push({ path, outcome, ours: o, incoming: i, published, result: res });
+    (outcome === "COMPOSITE" ? composite : other).push({ file: path, text });
+  }
+  const counts = `${other.length} other merged path${other.length === 1 ? "" : "s"} differ${other.length === 1 ? "s" : ""} from ours`;
+  if (!composite.length) results.pass("contribution-result", `no merged path whose incoming side is the published copy matches neither side; ${counts}`, other);
+  else {
+    if (other.length) results.pass("contribution-result", counts, other);
+    results.fail("contribution-result", `${composite.length} path${composite.length === 1 ? "" : "s"} whose incoming side is the published copy match${composite.length === 1 ? "es" : ""} neither ours nor incoming: review each, and make deliberate edits in a commit after the merge, not inside it`, composite);
+  }
+  return rows;
+}
+
+/**
+ * `git ls-tree -r <ref> .` from the extension root: extension-relative path → side, minus ray's
+ * skip list.
+ * @param {string} cwd @param {string} ref
+ * @returns {Promise<Map<string, Side>>}
+ */
+async function listTree(cwd, ref) {
+  const r = await git(["ls-tree", "-r", "-z", ref, "--", "."], { cwd, allowFail: true });
+  if (r.code !== 0) throw new RxError(`git ls-tree ${ref.slice(0, 12)} failed: ${r.stderr.trim().split("\n")[0] ?? ""}`, { id: "contributions" });
+  /** @type {Map<string, Side>} */
+  const out = new Map();
+  for (const rec of r.stdout.split("\0")) {
+    if (!rec) continue;
+    const tab = rec.indexOf("\t");
+    const [mode, objType, blob] = rec.slice(0, tab).split(" ");
+    const path = rec.slice(tab + 1);
+    if (path.split("/").some(skipSegment)) continue;
+    out.set(path, { type: sideType(objType, mode), mode, blob });
+  }
+  return out;
+}
+
+/**
+ * The stage-0 index entries under the extension root (unmerged stages are left out).
+ * @param {string} cwd
+ * @returns {Promise<Map<string, Side>>}
+ */
+async function listIndex(cwd) {
+  const r = await git(["ls-files", "-s", "-z", "--", "."], { cwd });
+  /** @type {Map<string, Side>} */
+  const out = new Map();
+  for (const rec of r.stdout.split("\0")) {
+    if (!rec) continue;
+    const tab = rec.indexOf("\t");
+    const [mode, blob, stage] = rec.slice(0, tab).split(" ");
+    const path = rec.slice(tab + 1);
+    if (stage !== "0" || path.split("/").some(skipSegment)) continue;
+    out.set(path, { type: sideType(mode === "160000" ? "commit" : "blob", mode), mode, blob });
+  }
+  return out;
+}
+
+/**
+ * The published copy of `path` as a side: a regular file hashed as if committed at `path`, a
+ * symlink by its target, or null when absent or a directory.
+ * @param {string} dir extension root @param {string} publishedDir @param {string} path
+ * @param {Side | null} incoming the incoming side, for publishedBlob's raw-bytes match
+ * @returns {Promise<Side | null>}
+ */
+async function publishedSide(dir, publishedDir, path, incoming) {
+  const full = join(publishedDir, path);
+  /** @type {import("node:fs").Stats} */
+  let st;
+  try {
+    st = lstatSync(full);
+  } catch (e) {
+    const code = /** @type {NodeJS.ErrnoException} */ (e).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw new RxError(`reading the published ${path}: ${/** @type {Error} */ (e).message}`, { id: "contributions" });
+  }
+  if (st.isSymbolicLink()) return { type: "symlink", mode: "120000", blob: blobId(Buffer.from(readlinkSync(full))) };
+  if (st.isFile()) return { type: "file", mode: gitFileMode(st.mode), blob: await publishedBlob(dir, path, full, incoming?.blob ?? null) };
+  // A directory is no leaf, as in `ls-tree -r` and the index: absent, so it compares equal to an
+  // incoming side that has a directory at this path.
+  if (st.isDirectory()) return null;
+  return { type: "other", mode: "", blob: "" };
 }
 
 /** @param {string} dir */
@@ -147,14 +324,31 @@ async function hashAsPath(cwd, path, file) {
 }
 
 /**
- * MERGE_HEAD's copy of the extension versus the published directory, both directions.
+ * The published file's blob id, compared with `incoming`: when its raw bytes are exactly the
+ * incoming blob (`hash-object --no-filters`) it IS that blob, whatever the repository's current
+ * attributes would make of it; otherwise the blob it would have if committed at `path` today.
+ * Without the raw match, an attribute added after the incoming commit (CRLF bytes, `text`
+ * attribute) turns published content into an apparent contribution, and a COMPOSITE into a PASS.
+ * @param {string} cwd @param {string} path @param {string} file @param {string | null} incoming
+ */
+async function publishedBlob(cwd, path, file, incoming) {
+  if (incoming) {
+    const raw = (await git(["hash-object", "--no-filters", "--", file], { cwd })).stdout.trim();
+    if (raw === incoming) return raw;
+  }
+  return hashAsPath(cwd, path, file);
+}
+
+/**
+ * The incoming side's copy of the extension versus the published directory, both directions.
  * @param {string} dir extension root
  * @param {string} prefix extension subtree relative to the repository top level
  * @param {string} publishedDir
+ * @param {string} incomingRef the incoming commit (MERGE_HEAD, or --commit's parent 2)
  */
-async function treeDiff(dir, prefix, publishedDir) {
-  const r = await git(["ls-tree", "-r", "-z", "MERGE_HEAD", "."], { cwd: dir, allowFail: true });
-  if (r.code !== 0) throw new RxError(`MERGE_HEAD has no ${prefix || "extension"} tree: ${r.stderr.trim().split("\n")[0] ?? ""}`, { id: "contributions" });
+async function treeDiff(dir, prefix, publishedDir, incomingRef) {
+  const r = await git(["ls-tree", "-r", "-z", incomingRef, "."], { cwd: dir, allowFail: true });
+  if (r.code !== 0) throw new RxError(`the incoming side ${incomingRef.slice(0, 12)} has no ${prefix || "extension"} tree: ${r.stderr.trim().split("\n")[0] ?? ""}`, { id: "contributions" });
   /** @type {Map<string, string>} */
   const incoming = new Map();
   for (const rec of r.stdout.split("\0")) {
@@ -174,7 +368,7 @@ async function treeDiff(dir, prefix, publishedDir) {
       if (e.isDirectory()) await visit(full);
       else if (e.isFile()) {
         const rel = relative(publishedDir, full).split("\\").join("/");
-        published.set(rel, await hashAsPath(dir, rel, full));
+        published.set(rel, await publishedBlob(dir, rel, full, incoming.get(rel) ?? null));
       }
     }
   };
@@ -211,24 +405,25 @@ async function changelogContained(cwd, incomingBlob, oursBlob) {
 }
 
 /**
- * A leftover `ext/<name>` branch (local or remote-tracking), or MERGE_HEAD itself, whose only
- * commit beyond HEAD is raycastbot's merge-time "Update CHANGELOG.md" date stamp: one commit,
+ * A leftover `ext/<name>` branch (local or remote-tracking), or the incoming side itself, whose
+ * only commit beyond ours is raycastbot's merge-time "Update CHANGELOG.md" date stamp: one commit,
  * raycastbot as author or committer, that subject, a patch touching nothing but the extension's
  * CHANGELOG.md (`git diff-tree`), and that patch proven to be the stamp by content (`notAStamp`).
  * Anything else is real work; `rejected` says why each candidate was not a stamp.
  * @param {string} cwd extension root @param {string} name @param {string} prefix extension subtree relative to the top level
+ * @param {MergeSides} sides
  * @returns {Promise<{ stamp: { name: string, commit: string } | null, rejected: string[] }>}
  */
-async function leftoverBranch(cwd, name, prefix) {
+async function leftoverBranch(cwd, name, prefix, sides) {
   const refs = await git(["for-each-ref", "--format=%(refname)", `refs/heads/ext/${name}`, `refs/remotes/*/ext/${name}`], { cwd, allowFail: true });
   const candidates = refs.code === 0 ? refs.stdout.split("\n").filter(Boolean) : [];
-  candidates.push("MERGE_HEAD");
+  candidates.push(sides.mode === "merge" ? "MERGE_HEAD" : sides.incoming);
   /** @type {string[]} */
   const rejected = [];
   const changelog = prefix ? `${prefix}/CHANGELOG.md` : "CHANGELOG.md";
   for (const ref of candidates) {
-    const short = ref.replace(/^refs\/(heads|remotes)\//, "");
-    const list = await git(["rev-list", `HEAD..${ref}`], { cwd, allowFail: true });
+    const short = sides.mode === "commit" && ref === sides.incoming ? "parent 2" : ref.replace(/^refs\/(heads|remotes)\//, "");
+    const list = await git(["rev-list", `${sides.ours}..${ref}`], { cwd, allowFail: true });
     if (list.code !== 0) continue;
     const commits = list.stdout.split("\n").filter(Boolean);
     if (commits.length !== 1) { if (commits.length) rejected.push(`${short}: ${commits.length} commits beyond HEAD`); continue; }
