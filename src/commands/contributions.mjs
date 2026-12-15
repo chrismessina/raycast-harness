@@ -214,8 +214,11 @@ async function checkResult(dir, publishedDir, refs, conflicted, results) {
       text = `CHANGELOG-DELEGATED result ${sideText(res)} matches neither ours ${sideText(o)} nor incoming ${sideText(i)}; CHANGELOG.md is judged by rx changelog --published (changelog-history), not here`;
     } else {
       outcome = "COMPOSITE";
-      // Restoring ours where ours has no such path is removing it; a checkout of it would fail.
-      const restore = o ? `git checkout ${ours12} -- ${shellPath(path)}` : `git rm --cached -- ${shellPath(path)}; ours has no such path`;
+      // Restoring ours where ours has no such path is removing it; a checkout of it would fail. The
+      // removal takes it off disk too: the submission copies every file in the extension, tracked or
+      // not, and -f because the merged result is staged. -f would also discard unstaged edits, so the
+      // command first refuses while the file has any (Codex W2).
+      const restore = o ? `git checkout ${ours12} -- ${shellPath(path)}` : `git diff --quiet -- ${shellPath(path)} && git rm -f -- ${shellPath(path)}; ours has no such path, and this deletes the file`;
       text = `COMPOSITE result ${sideText(res)} matches neither ours ${sideText(o)} nor incoming ${sideText(i)}, and incoming is the published copy: review the delta against ours, and restore ours (${restore}) only once ours is shown to supersede it`;
     }
     rows.push({ path, outcome, ours: o, incoming: i, published, result: res });

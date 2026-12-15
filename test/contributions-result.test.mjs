@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { rx, withTempDir } from "./helpers.mjs";
 import { commit, extensionFiles, g, initRepo, startMerge, write } from "./upstream-fixtures.mjs";
@@ -326,7 +327,7 @@ test("contribution-result: a directory in the published copy is no leaf, as in l
   });
 });
 
-test("contribution-result: a COMPOSITE at a path ours lacks names a removal, not a checkout, and that removal clears it", async () => {
+test("contribution-result: a COMPOSITE at a path ours lacks names a removal from the index and the disk, and that removal clears it (Codex W1)", async () => {
   await withTempDir(async (dir) => {
     const { ext, published } = await merge(dir, { ours: { "src/b.ts": "ours\n" }, theirs: { "src/c.ts": "theirs\n" } });
     write(ext, { "src/c.ts": "theirs, edited during the merge\n" });
@@ -335,10 +336,19 @@ test("contribution-result: a COMPOSITE at a path ours lacks names a removal, not
     assert.equal(r.code, 1, r.stdout);
     const fail = r.json.results.find((/** @type {any} */ x) => x.id === "contribution-result" && x.verdict === "FAIL");
     const detail = fail.details.find((/** @type {any} */ d) => d.file === "src/c.ts");
-    assert.match(detail.text, /git rm --cached -- src\/c\.ts/);
+    assert.match(detail.text, /git diff --quiet -- src\/c\.ts && git rm -f -- src\/c\.ts/);
     assert.doesNotMatch(detail.text, /git checkout/);
 
-    await g(ext, ["rm", "-q", "--cached", "--", "src/c.ts"]);
+    // The printed command, run in a shell: it refuses while the file has unstaged edits (-f would
+    // discard them; Codex W2), and otherwise deletes it from the index and the disk, which the
+    // submission copies whole (Codex W1).
+    const restore = /\((git diff .*?);/.exec(detail.text)?.[1] ?? "";
+    write(ext, { "src/c.ts": "an unstaged fix\n" });
+    assert.notEqual(spawnSync("sh", ["-c", restore], { cwd: ext }).status, 0);
+    assert.equal(readFileSync(join(ext, "src/c.ts"), "utf8"), "an unstaged fix\n");
+    await g(ext, ["add", "src/c.ts"]);
+    assert.equal(spawnSync("sh", ["-c", restore], { cwd: ext }).status, 0);
+    assert.equal(existsSync(join(ext, "src/c.ts")), false);
     const after = await rx(["contributions", "--published", published, "--json"], { cwd: ext });
     assert.equal(after.code, 0, after.stdout);
   });
