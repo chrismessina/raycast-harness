@@ -166,6 +166,9 @@ async function mergeSides(dir, commitRev) {
 
 /** @typedef {import("../post-merge/github.mjs").Side} Side */
 
+/** A path as a shell word for a command to copy: bare when safe, else single-quoted. @param {string} p */
+const shellPath = (p) => (/^[\w./@+-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+
 /**
  * `contribution-result`: every path under the extension (minus ray's skip list and the paths
  * still conflicted) whose merged result differs from ours, classified by its incoming side
@@ -212,7 +215,7 @@ async function checkResult(dir, publishedDir, refs, conflicted, results) {
     } else {
       outcome = "COMPOSITE";
       // Restoring ours where ours has no such path is removing it; a checkout of it would fail.
-      const restore = o ? `git checkout ${ours12} -- ${path}` : `git rm --cached -- ${path}; ours has no such path`;
+      const restore = o ? `git checkout ${ours12} -- ${shellPath(path)}` : `git rm --cached -- ${shellPath(path)}; ours has no such path`;
       text = `COMPOSITE result ${sideText(res)} matches neither ours ${sideText(o)} nor incoming ${sideText(i)}, and incoming is the published copy: review the delta against ours, and restore ours (${restore}) only once ours is shown to supersede it`;
     }
     rows.push({ path, outcome, ours: o, incoming: i, published, result: res });

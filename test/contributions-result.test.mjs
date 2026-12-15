@@ -343,3 +343,17 @@ test("contribution-result: a COMPOSITE at a path ours lacks names a removal, not
     assert.equal(after.code, 0, after.stdout);
   });
 });
+
+test("contribution-result: the restore command quotes a path the shell would split or expand", async () => {
+  await withTempDir(async (dir) => {
+    const bad = "src/a $(touch pwned) b.ts";
+    const { ext, published } = await merge(dir, { ours: { [bad]: "ours\n" }, theirs: { "src/c.ts": "theirs\n" } });
+    write(ext, { [bad]: "edited during the merge\n" });
+    await g(ext, ["add", "--", bad]);
+    const r = await rx(["contributions", "--published", published, "--json"], { cwd: ext });
+    assert.equal(r.code, 1, r.stdout);
+    const fail = r.json.results.find((/** @type {any} */ x) => x.id === "contribution-result" && x.verdict === "FAIL");
+    const detail = fail.details.find((/** @type {any} */ d) => d.file === bad);
+    assert.ok(detail.text.includes(`-- '${bad}'`), detail.text);
+  });
+});
