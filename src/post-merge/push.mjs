@@ -61,14 +61,16 @@ export async function qualifyHead({ top, n, rows }) {
 
 /**
  * Push checks 1–3 (read only).
- * @param {{ top: string, branch: string, parent: string }} o `parent` is the cleanup commit's parent
+ * @param {{ top: string, branch: string, parent: string, planned: boolean, cleanupLine: string }} o
+ *   `parent` is the cleanup commit's parent; `planned` when it does not exist yet (--dry-run);
+ *   `cleanupLine` is its `<sha7> <subject>` detail ("planned" under --dry-run)
  * @returns {Promise<PushPlan>}
  */
-export async function planPush({ top, branch, parent }) {
+export async function planPush({ top, branch, parent, planned, cleanupLine }) {
   const config = async (/** @type {string} */ key) => (await git(["config", "--get", key], { cwd: top, allowFail: true })).stdout.trim();
   const remote = await config(`branch.${branch}.remote`);
   const mergeRef = await config(`branch.${branch}.merge`);
-  if (!remote || !mergeRef || remote === ".") return { verdict: "N/A", message: `${branch} has no upstream branch; push it yourself`, details: [], target: null };
+  if (!remote || !mergeRef || remote === ".") return { ...(await landingHint({ top, branch, parent, planned, cleanupLine, config })), target: null };
 
   const urls = await git(["remote", "get-url", "--push", "--all", remote], { cwd: top, allowFail: true });
   const list = urls.code === 0 ? urls.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
@@ -103,6 +105,43 @@ export async function planPush({ top, branch, parent }) {
   }
   return { verdict: "PASS", message: `would push to ${url} ${mergeRef}`, details: [], target: { remote, url, mergeRef, tip } };
 }
+
+/**
+ * A branch with no upstream, typically a local feature branch the release was published from: rx
+ * pushes nothing (only the cleanup commit ever leaves on its own), but when a local `main` or
+ * `master` tracks a remote branch and is an ancestor of the cleanup commit's parent, the N/A names
+ * the two commands that land the branch there: the push first, which the remote refuses unless it
+ * fast-forwards, then the local branch's fast-forward, without switching branches. Refs are fully
+ * qualified, so a branch starting with "+" cannot read as a forced refspec. Details list the commits
+ * ahead of the LOCAL base; rx does not read the remote here, so the push sends only those the
+ * remote lacks. While the cleanup commit is only planned (--dry-run), no command is printed.
+ * @param {{ top: string, branch: string, parent: string, planned: boolean, cleanupLine: string, config: (key: string) => Promise<string> }} o
+ * @returns {Promise<Omit<PushPlan, "target">>}
+ */
+async function landingHint({ top, branch, parent, planned, cleanupLine, config }) {
+  for (const base of ["main", "master"]) {
+    if (base === branch) continue;
+    const remote = await config(`branch.${base}.remote`);
+    const mergeRef = await config(`branch.${base}.merge`);
+    if (!remote || remote === "." || !mergeRef.startsWith("refs/heads/")) continue;
+    const ff = await git(["merge-base", "--is-ancestor", `refs/heads/${base}`, parent], { cwd: top, allowFail: true });
+    if (ff.code !== 0) return { verdict: "N/A", message: `${branch} has no upstream branch, and ${base} has commits it lacks; push it yourself`, details: [] };
+    const log = await git(["-c", "log.showSignature=false", "log", "--no-decorate", "--format=%H%x09%s", `refs/heads/${base}..${parent}`], { cwd: top });
+    const details = [{ text: cleanupLine }, ...log.stdout.split("\n").filter(Boolean).map((l) => {
+      const [sha, ...subject] = l.split("\t");
+      return { text: `${sha.slice(0, 7)} ${subject.join("\t")}` };
+    })];
+    const dest = mergeRef.slice("refs/heads/".length);
+    const ahead = `${details.length} commit(s) ahead of local ${base}`;
+    if (planned) return { verdict: "N/A", message: `${branch} has no upstream branch; would not push. Once rx post-merge without --dry-run has made the cleanup commit, it prints the commands that land the branch on ${remote}'s ${dest} (${ahead}, the cleanup commit included)`, details };
+    const cmd = `git push ${shellWord(remote)} ${shellWord(`refs/heads/${branch}:${mergeRef}`)} && git fetch . ${shellWord(`refs/heads/${branch}:refs/heads/${base}`)}`;
+    return { verdict: "N/A", message: `${branch} has no upstream branch; not pushed. To land it on ${remote}'s ${dest} (${ahead}; the push sends only those ${remote} lacks): ${cmd}`, details };
+  }
+  return { verdict: "N/A", message: `${branch} has no upstream branch, and no other local main or master tracks a remote; push it yourself`, details: [] };
+}
+
+/** A word for a command to copy: bare when safe, else single-quoted. @param {string} w */
+const shellWord = (w) => (/^[\w./@+:-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
 
 /**
  * Can git not read `url` as a remote name? A `<scheme>://` URL, an scp-style `<user>@<host>:<path>`

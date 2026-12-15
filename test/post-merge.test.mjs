@@ -309,7 +309,7 @@ test("post-merge-push: no upstream branch is N/A; a branch ahead of its tip is W
   await withFixture({ remote: false }, async (fx) => {
     const r = await pm(fx);
     assert.equal(r.by["post-merge-push"].verdict, "N/A");
-    assert.equal(r.by["post-merge-push"].message, "main has no upstream branch; push it yourself");
+    assert.equal(r.by["post-merge-push"].message, "main has no upstream branch, and no other local main or master tracks a remote; push it yourself");
   });
   await withFixture({}, async (fx) => {
     await commit(fx.top, { "src/other.ts": "export {};\n" }, "unpushed work");
@@ -990,7 +990,54 @@ test("apply, push: other unpushed commits, a remote that moved, two push URLs â†
     assert.equal(r.code, 0, r.stdout);
     assert.equal(r.by["post-merge-commit"].verdict, "PASS");
     assert.equal(r.by["post-merge-push"].verdict, "N/A");
-    assert.equal(r.by["post-merge-push"].message, "main has no upstream branch; push it yourself");
+    assert.equal(r.by["post-merge-push"].message, "main has no upstream branch, and no other local main or master tracks a remote; push it yourself");
+  });
+});
+
+test("post-merge-push: a local feature branch with no upstream names the two commands that land it on the mirror's main, and they do", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    await commit(fx.top, { "src/release.ts": "export {};\n" }, "release work");
+    const remote = await remoteMain(fx);
+    const r = await pm(fx, APPLY);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.by["post-merge-commit"].verdict, "PASS");
+    const push = r.by["post-merge-push"];
+    assert.equal(push.verdict, "N/A");
+    const cmd = "git push origin refs/heads/feature/x:refs/heads/main && git fetch . refs/heads/feature/x:refs/heads/main";
+    assert.equal(push.message, `feature/x has no upstream branch; not pushed. To land it on origin's main (2 commit(s) ahead of local main; the push sends only those origin lacks): ${cmd}`);
+    assert.deepEqual(push.details.map((/** @type {any} */ d) => d.text.slice(8)), ["Adopt raycastbot's merge-time rewrites of #" + N, "release work"]);
+    assert.equal(await remoteMain(fx), remote, "rx itself pushes nothing");
+
+    await g(fx.top, ["push", "-q", "origin", "refs/heads/feature/x:refs/heads/main"]);
+    await g(fx.top, ["fetch", "-q", ".", "refs/heads/feature/x:refs/heads/main"]);
+    const head = await rev(fx, "HEAD");
+    assert.equal(await remoteMain(fx), head);
+    assert.equal(await rev(fx, "main"), head);
+  });
+  await withFixture({ key: "registered" }, async (fx) => {
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    const tree = await rev(fx, "main^{tree}");
+    const moved = (await g(fx.top, ["commit-tree", tree, "-p", "main", "-m", "main moved"])).stdout;
+    await g(fx.top, ["update-ref", "refs/heads/main", moved]);
+    const r = await pm(fx, APPLY);
+    assert.equal(r.by["post-merge-push"].verdict, "N/A");
+    assert.equal(r.by["post-merge-push"].message, "feature/x has no upstream branch, and main has commits it lacks; push it yourself");
+  });
+  // A leading "+" in a refspec means force; a branch may legally start with one.
+  await withFixture({ key: "registered" }, async (fx) => {
+    await g(fx.top, ["switch", "-q", "-c", "+release"]);
+    const r = await pm(fx, APPLY);
+    assert.match(r.by["post-merge-push"].message, / git push origin refs\/heads\/\+release:refs\/heads\/main && git fetch \. refs\/heads\/\+release:refs\/heads\/main$/);
+  });
+  // Under --dry-run the cleanup commit does not exist yet: no command to run now.
+  await withFixture({ key: "registered" }, async (fx) => {
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    const r = await pm(fx);
+    const push = r.by["post-merge-push"];
+    assert.equal(push.verdict, "N/A");
+    assert.equal(push.message, "feature/x has no upstream branch; would not push. Once rx post-merge without --dry-run has made the cleanup commit, it prints the commands that land the branch on origin's main (1 commit(s) ahead of local main, the cleanup commit included)");
+    assert.equal(push.details[0].text, "planned Adopt raycastbot's merge-time rewrites of #" + N);
   });
 });
 

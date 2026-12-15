@@ -170,7 +170,7 @@ export async function run({ args, root, results, log }) {
       }
       cleanup = { sha: q.sha, parent: q.parent };
     }
-    const target = await planPush({ top: repo.top, branch, parent: cleanup.parent });
+    const target = await planPush({ top: repo.top, branch, parent: cleanup.parent, planned: !cleanup.sha, cleanupLine: `${cleanup.sha ? cleanup.sha.slice(0, 7) : "planned"} ${cleanupSubject(n)}` });
     if (target.verdict !== "PASS" || !target.target || dryRun || !cleanup.sha) {
       record(target.verdict, current, target.message, target.details);
       return done("");
