@@ -49,10 +49,10 @@ export const spec = {
         "pr-author": "PR author login equals --author",
         "pr-head": "head branch is ext/<extension>",
         "pr-draft": "PR is still a draft",
-        "pr-open": "PR is open",
+        "pr-open": { description: "PR is open (PASS); merged → N/A naming the merge time and `rx post-merge <N>`; closed without merging → FAIL", levels: ["PASS", "FAIL", "N/A"] },
         "pr-base": "base is raycast/extensions:main",
       },
-      data: { number: "int", author: "string", head: "string", base: "string owner/repo:ref", draft: "boolean", state: "string" },
+      data: { number: "int", author: "string", head: "string", base: "string owner/repo:ref", draft: "boolean", state: "string", merged: "boolean", mergedAt: "string | null (merged_at)" },
     },
     files: {
       name: "files",
@@ -92,6 +92,19 @@ export const spec = {
   },
 };
 
+/**
+ * Whether a pulls/<N> response is merged (`merged: true` or a `merged_at`). Shared with
+ * `rx greptile wait`.
+ * @param {any} pr
+ */
+export function mergeState(pr) {
+  const mergedAt = typeof pr?.merged_at === "string" && pr.merged_at ? pr.merged_at : null;
+  return { merged: pr?.merged === true || mergedAt !== null, mergedAt };
+}
+
+/** The one line a merged PR gets, naming the next command. @param {number} n @param {string | null} mergedAt */
+export const mergedMessage = (n, mergedAt) => `#${n} merged ${mergedAt ?? "(time unknown)"}; next: rx post-merge ${n}`;
+
 /** @param {string} s */
 const sha256 = (s) => `sha256:${createHash("sha256").update(s, "utf8").digest("hex")}`;
 
@@ -116,6 +129,7 @@ async function verify({ args, results }) {
   const base = `${baseRepo}:${baseRef}`;
   const draft = pr?.draft === true;
   const state = String(pr?.state ?? "");
+  const { merged, mergedAt } = mergeState(pr);
 
   if (login === author) results.pass("pr-author", `authored by ${login}`);
   else results.fail("pr-author", `authored by ${JSON.stringify(login)}, not ${author}: this is not your PR`);
@@ -124,10 +138,12 @@ async function verify({ args, results }) {
   if (draft) results.pass("pr-draft", "still a draft");
   else results.fail("pr-draft", "not a draft: already submitted for review; do not post onto it");
   if (state === "open") results.pass("pr-open", "open");
+  // A merge is the PR's lifecycle finishing, not a failure: say so and name the next step.
+  else if (merged) results.na("pr-open", mergedMessage(n, mergedAt));
   else results.fail("pr-open", `state is ${JSON.stringify(state)}`);
   if (baseRepo === DEFAULT_REPO && baseRef === "main") results.pass("pr-base", `base ${base}`);
   else results.fail("pr-base", `base ${base} is not ${DEFAULT_REPO}:main`);
-  return { data: { number: n, author: login, head, base, draft, state } };
+  return { data: { number: n, author: login, head, base, draft, state, merged, mergedAt } };
 }
 
 /** @param {import("../cli.mjs").CommandContext} ctx */

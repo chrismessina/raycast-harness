@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `rx pr verify` and `rx greptile wait` report a merged PR and name the next command, `rx post-merge <N>`.
+
 ## 0.7.3
 
 `rx contributions --commit` checks a merge you already committed, and rx keeps `ray` out of raycast/extensions checkouts and away from the git maintenance storm.

@@ -4,7 +4,8 @@
 //   fetch <N>      the round: summary score, updated_at (the round key), last reviewed commit,
 //                  inline findings (id, path, line, original_commit_id) and the PR head. Written to
 //                  state as rounds/<updated_at>.json.
-//   wait <N>       ONE conditional GET of the issue comments with the stored ETag. 304 → N/A no
+//   wait <N>       a GET of the PR (merged → N/A naming `rx post-merge <N>`, no state written),
+//                  then ONE conditional GET of the issue comments with the stored ETag. 304 → N/A no
 //                  change; 200 with a new summary updated_at → PASS new round; anything that is not
 //                  a parsed 200 or a 304 → ERROR (a failed check is never "no change").
 //   can-reply <N>  may THESE reply bytes be posted on THIS finding at THIS head? The finding must
@@ -45,6 +46,7 @@ import { SHIPPED_DIR, describeRules, loadGreptileRules, readRuleDir, writeDestCo
 import { compareLive, notInUseMessage, updateCacheCopy, updatedMessage } from "../greptile/update.mjs";
 import { buildRound, parseForbidden, scanReply, validateEvidence } from "../greptile/rounds.mjs";
 import { parsePrNumber, transport } from "../pr/transport.mjs";
+import { mergeState, mergedMessage } from "./pr.mjs";
 import { publicationPath, readPublication } from "../publication.mjs";
 import { cachePath, repoStatePath } from "../state.mjs";
 
@@ -76,13 +78,13 @@ export const spec = {
     },
     wait: {
       name: "wait",
-      summary: "one ETag-conditional GET: PASS new round / N/A no change / ERROR on any failure",
+      summary: "read the PR, then one ETag-conditional GET of its comments: PASS new round / N/A no change / N/A merged, next rx post-merge / ERROR on any failure",
       root: "optional",
       positionals: PR_POSITIONAL,
       flags: ROOT_FLAG,
-      state: `reads and writes etag and seen in ${ROUND_STATE} (fetch writes seen too, as the wait baseline)`,
-      checks: { "greptile-wait": { description: "a new Greptile round arrived (PASS), nothing changed (N/A), or the check could not complete (ERROR)", levels: ["PASS", "N/A", "ERROR"] } },
-      data: { etag: "string | null", changed: "boolean", updatedAt: "string | null" },
+      state: `reads and writes etag and seen in ${ROUND_STATE} (fetch writes seen too, as the wait baseline); a merged PR writes neither`,
+      checks: { "greptile-wait": { description: "a new Greptile round arrived (PASS), nothing changed (N/A), the PR merged (N/A naming the merge time and `rx post-merge <N>`), or the check could not complete (ERROR)", levels: ["PASS", "N/A", "ERROR"] } },
+      data: { etag: "string | null", changed: "boolean", updatedAt: "string | null", merged: "boolean", mergedAt: "string | null (merged_at)" },
     },
     "can-reply": {
       name: "can-reply",
@@ -204,21 +206,36 @@ async function wait({ args, root, results }) {
   const seenFile = join(dir, "seen");
   const prevEtag = existsSync(etagFile) ? readFileSync(etagFile, "utf8").trim() || null : null;
   const seen = existsSync(seenFile) ? readFileSync(seenFile, "utf8").trim() : "";
+  const unmerged = { merged: false, mergedAt: null };
+  // The PR first: a 304 on the comments cannot say the PR merged, and once it has there is no
+  // round left to wait for. A merged PR ends the wait with one request and writes no state.
+  /** @type {{ merged: boolean, mergedAt: string | null }} */
+  let ms;
+  try {
+    ms = mergeState(await transport().getJson(`repos/${REPO}/pulls/${n}`));
+  } catch (e) {
+    results.error("greptile-wait", `check failed (not the same as no change): ${/** @type {Error} */ (e).message}`);
+    return { data: { etag: prevEtag, changed: false, updatedAt: null, ...unmerged } };
+  }
+  if (ms.merged) {
+    results.na("greptile-wait", mergedMessage(n, ms.mergedAt));
+    return { data: { etag: prevEtag, changed: false, updatedAt: seen || null, ...ms } };
+  }
   /** @type {{ status: number, etag: string | null, body: any }} */
   let r;
   try {
     r = await transport().getConditional(`repos/${REPO}/issues/${n}/comments?per_page=100`, prevEtag);
   } catch (e) {
     results.error("greptile-wait", `check failed (not the same as no change): ${/** @type {Error} */ (e).message}`);
-    return { data: { etag: prevEtag, changed: false, updatedAt: null } };
+    return { data: { etag: prevEtag, changed: false, updatedAt: null, ...unmerged } };
   }
   if (r.status === 304) {
     results.na("greptile-wait", "no change (304)");
-    return { data: { etag: prevEtag, changed: false, updatedAt: seen || null } };
+    return { data: { etag: prevEtag, changed: false, updatedAt: seen || null, ...unmerged } };
   }
   if (r.status !== 200 || !Array.isArray(r.body)) {
     results.error("greptile-wait", `check failed (not the same as no change): HTTP ${r.status}${Array.isArray(r.body) ? "" : ", unparseable body"}`);
-    return { data: { etag: prevEtag, changed: false, updatedAt: null } };
+    return { data: { etag: prevEtag, changed: false, updatedAt: null, ...unmerged } };
   }
   const round = buildRound(r.body, []);
   // Persist state only after a successful parse.
@@ -227,10 +244,10 @@ async function wait({ args, root, results }) {
   if (last && last !== seen) {
     writeFileSync(seenFile, last + "\n");
     results.pass("greptile-wait", `new round ${last}`);
-    return { data: { etag: r.etag, changed: true, updatedAt: last } };
+    return { data: { etag: r.etag, changed: true, updatedAt: last, ...unmerged } };
   }
   results.na("greptile-wait", last ? `no new round (summary updated_at still ${last})` : "no change (Greptile has not reviewed this PR yet)");
-  return { data: { etag: r.etag, changed: false, updatedAt: last } };
+  return { data: { etag: r.etag, changed: false, updatedAt: last, ...unmerged } };
 }
 
 /** @param {import("../cli.mjs").CommandContext} ctx */

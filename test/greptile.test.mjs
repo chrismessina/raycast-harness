@@ -268,6 +268,7 @@ test("greptile wait: first 200 is a new round and persists etag + seen; a 304 is
   assert.equal(r.by["greptile-wait"].verdict, "PASS");
   assert.match(r.by["greptile-wait"].message, new RegExp(`new round ${ROUND}`));
   assert.equal(r.json.data.changed, true);
+  assert.equal(r.json.data.merged, false);
 
   const { t, calls } = fakeGitHub({ conditional: { status: 304, etag: null, body: null } });
   r = await withFake(t, ["greptile", "wait", PR], {
@@ -295,6 +296,39 @@ test("greptile wait: a failed check is ERROR, never 'no change' (transport error
     inspect: (dir) => assert.ok(!existsSync(join(dir, "cache", "raycast-harness", "greptile", "raycast", "extensions", PR, "etag")), "state persists only after a successful parse"),
   });
   assert.equal(bad.by["greptile-wait"].verdict, "ERROR");
+});
+
+test("greptile wait: a merged PR is N/A naming the merge and the next command; no comment GET, no state written", async () => {
+  const pull = fixture("pull.json");
+  pull.state = "closed";
+  pull.draft = false;
+  pull.merged = true;
+  pull.merged_at = "2026-12-01T10:00:00Z";
+  const { t, calls } = fakeGitHub({ pull });
+  const r = await withFake(t, ["greptile", "wait", PR], {
+    setup: gitExtension,
+    inspect: (_d, ext) => {
+      assert.ok(!existsSync(join(stateDir(ext), "etag")), "no etag written for a merged PR");
+      assert.ok(!existsSync(join(stateDir(ext), "seen")), "no round recorded for a merged PR");
+    },
+  });
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.by["greptile-wait"].verdict, "N/A");
+  assert.match(r.by["greptile-wait"].message, /#12345 merged 2026-12-01T10:00:00Z/);
+  assert.match(r.by["greptile-wait"].message, /next: rx post-merge 12345/);
+  assert.deepEqual(calls.filter((c) => c.startsWith("COND")), [], "the comment check is skipped once the PR merged");
+  assert.equal(r.json.data.merged, true);
+  assert.equal(r.json.data.mergedAt, "2026-12-01T10:00:00Z");
+  assert.equal(r.json.data.changed, false);
+});
+
+test("greptile wait: a PR read that fails is ERROR, never 'no change'", async () => {
+  const { t } = fakeGitHub();
+  t.getJson = async () => { throw new RxError("gh api failed: HTTP 502", { id: "github" }); };
+  const r = await withFake(t, ["greptile", "wait", PR]);
+  assert.equal(r.code, 2);
+  assert.equal(r.by["greptile-wait"].verdict, "ERROR");
+  assert.match(r.by["greptile-wait"].message, /not the same as no change/);
 });
 
 test("greptile fetch records the round as the wait baseline (Codex W4 B1-6): the first wait after a fetch is not a new round", async () => {

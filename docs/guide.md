@@ -181,7 +181,7 @@ During a pull-contributions merge in your own repo, `rx contributions --publishe
 
 ```sh
 rx greptile fetch <N> --json          # the current round: score, findings, head
-rx greptile wait <N>                  # one ETag-conditional GET: PASS new round, N/A no change
+rx greptile wait <N>                  # PR read + one ETag-conditional GET: PASS new round, N/A no change, N/A merged (next: rx post-merge <N>)
 rx greptile can-reply <N> --round <updated_at> --finding <id> --expected-head <sha> \
   --forbidden "$FORBID" --reply reply.md --evidence evidence.json [--claims-fix]
 rx greptile outdated                  # the Greptile rules in use versus the live .greptile/ on main

@@ -99,7 +99,7 @@ test("pr verify: a matching draft PR passes all five checks", async () => {
   assert.equal(r.code, 0, r.stdout);
   assert.deepEqual(Object.keys(r.by).sort(), ["pr-author", "pr-base", "pr-draft", "pr-head", "pr-open"]);
   for (const x of r.json.results) assert.equal(x.verdict, "PASS", x.id);
-  assert.deepEqual(r.json.data, { number: 12345, author: "octo-author", head: "ext/sample-ext", base: "raycast/extensions:main", draft: true, state: "open" });
+  assert.deepEqual(r.json.data, { number: 12345, author: "octo-author", head: "ext/sample-ext", base: "raycast/extensions:main", draft: true, state: "open", merged: false, mergedAt: null });
 });
 
 test("pr verify: wrong author, wrong extension, not draft, closed, foreign base each FAIL their own check", async () => {
@@ -117,6 +117,24 @@ test("pr verify: wrong author, wrong extension, not draft, closed, foreign base 
   assert.equal(r.by["pr-draft"].verdict, "FAIL");
   assert.equal(r.by["pr-open"].verdict, "FAIL");
   assert.equal(r.by["pr-base"].verdict, "FAIL");
+  assert.doesNotMatch(r.by["pr-open"].message, /post-merge/, "closed without merging names no post-merge step");
+  assert.equal(r.json.data.merged, false);
+  assert.equal(r.json.data.mergedAt, null);
+});
+
+test("pr verify: a merged PR is N/A pr-open naming the merge time and the next command, not a FAIL", async () => {
+  const pull = fixture("pull.json");
+  pull.draft = false;
+  pull.state = "closed";
+  pull.merged = true;
+  pull.merged_at = "2026-12-01T10:00:00Z";
+  const { t } = fakeGitHub({ pull });
+  const r = await withFake(t, ["pr", "verify", PR, "--author", "octo-author", "--extension", "sample-ext"]);
+  assert.equal(r.by["pr-open"].verdict, "N/A", r.stdout);
+  assert.match(r.by["pr-open"].message, /merged 2026-12-01T10:00:00Z/);
+  assert.match(r.by["pr-open"].message, /next: rx post-merge 12345/);
+  assert.equal(r.json.data.merged, true);
+  assert.equal(r.json.data.mergedAt, "2026-12-01T10:00:00Z");
 });
 
 test("pr verify: a non-numeric PR and a GitHub failure are ERRORs, exit 2", async () => {
