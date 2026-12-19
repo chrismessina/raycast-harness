@@ -134,7 +134,7 @@ rx status                                        # every open item, its goal, an
 rx status --ext <slug>                           # one extension, with where each fact came from
 ```
 
-A goal is read from what you already keep: the PR title, the CHANGELOG entry still marked `{PR_MERGE_DATE}`, or the `package.json` description. Edit that to change what the board says. Anything untouched for more than 7 days moves to ICEBOX, except a merged PR still owed its cleanup and a review someone asked you for.
+A goal is read from what you already keep: the PR title, the CHANGELOG entry still marked `{PR_MERGE_DATE}`, or the `package.json` description. Edit that to change what the board says. Local work, drafts, PRs with changes requested and closed PRs move to ICEBOX after more than 7 days untouched. Everything else stays where it is, and so does anything whose last activity cannot be read.
 
 ### See what changed against the published copy
 

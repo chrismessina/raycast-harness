@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { buildRows, clean, rowText } from "../src/status/board.mjs";
 
 // The board's rules (docs/commands.md § rx status, "Rows" and "Sections"), on plain facts.
@@ -12,7 +14,7 @@ const ago = (/** @type {number} */ days) => new Date(NOW - days * DAY).toISOStri
 const pr = (o = {}) => /** @type {any} */ ({ number: 10, title: "Reliable tap installs", url: "https://x/10", author: "me", state: "OPEN", isDraft: false, reviewDecision: null, updatedAt: ago(1), mergedAt: null, mergeCommit: null, slugs: ["brew"], ...o });
 const merged = (/** @type {Record<string, any>} */ o = {}) => pr({ state: "MERGED", mergedAt: ago(9), updatedAt: ago(1), mergeCommit: "abc", ...o });
 /** @param {Record<string, any>} [o] @returns {import("../src/status/local.mjs").Checkout} */
-const checkout = (o = {}) => /** @type {any} */ ({ slug: "brew", path: "/x/brew", description: null, changelogTop: null, handoff: false, dirty: false, ahead: false, lastActivityAt: ago(1), publicationPr: null, records: new Set(), ...o });
+const checkout = (o = {}) => /** @type {any} */ ({ slug: "brew", path: "/x/brew", description: null, changelogTop: null, handoff: false, dirty: false, ahead: false, lastActivityAt: ago(1), activityUnread: false, publicationPr: null, records: new Set(), ...o });
 /** @param {{ checkouts?: any[], authored?: any[], inbound?: any[] }} o */
 const rows = (o) => buildRows({ checkouts: [], authored: [], inbound: [], now: NOW, ...o });
 /** The one row's text and section. @param {Parameters<typeof rows>[0]} o */
@@ -69,6 +71,15 @@ test("a merged PR leaves the board once any checkout of it holds its record, or 
   assert.deepEqual(rows({ authored: [later, merged({ slugs: ["brew", "other"] })] }).map((r) => r.pr), [12, 10], "the later merge does not cover `other`");
 });
 
+test("a printed command names the same path whatever characters it holds", () => {
+  const path = "/x/it's\na\\b\u0085\u2028c";
+  const command = /Claude → (.*)$/.exec(one({ authored: [merged()], checkouts: [checkout({ path })] })[1])?.[1] ?? "";
+  assert.ok(!/[\p{Cc}\u2028]/u.test(command), command);
+  for (const sh of ["/bin/zsh", "/bin/bash"].filter((s) => existsSync(s))) {
+    assert.equal(execFileSync(sh, ["-c", command.replace(/^.* --root /, "printf %s ")], { encoding: "utf8" }), path, sh);
+  }
+});
+
 test("a PR of several extensions, or of none, never gets a guessed checkout", () => {
   const [r] = rows({ authored: [merged({ slugs: ["brew", "other"] })], checkouts: [checkout()] });
   assert.deepEqual([r.slug, r.slugs, r.checkout, r.section, r.action], ["brew+other", ["brew", "other"], null, "you", "pick the checkout (/x/brew), then rx post-merge 10"]);
@@ -93,10 +104,16 @@ test("ICEBOX: more than 7 days without activity, for work that can go cold", () 
   assert.match(one({ authored: [pr({ isDraft: true, updatedAt: ago(12) })] })[1], /^brew · Reliable tap installs · Draft #10 · 12d · Claude → /);
 });
 
-test("local activity keeps a draft warm when exactly one checkout matches", () => {
+test("the newest activity in any matching checkout keeps a draft warm", () => {
   const authored = [pr({ isDraft: true, updatedAt: ago(20) })];
   assert.equal(rows({ authored, checkouts: [checkout()] })[0].section, "claude");
-  assert.equal(rows({ authored, checkouts: [checkout(), checkout({ path: "/y" })] })[0].section, "icebox");
+  assert.equal(rows({ authored, checkouts: [checkout(), checkout({ path: "/y", lastActivityAt: ago(30) })] })[0].section, "claude");
+  assert.equal(rows({ authored, checkouts: [checkout({ lastActivityAt: ago(15) }), checkout({ path: "/y", lastActivityAt: ago(30) })] })[0].section, "icebox");
+  const two = [checkout({ lastActivityAt: null, activityUnread: true }), checkout({ path: "/y", lastActivityAt: ago(30) })];
+  assert.equal(rows({ authored, checkouts: two })[0].section, "claude", "any matching checkout may hold it");
+  assert.equal(rows({ authored: [pr({ isDraft: true, updatedAt: ago(20), slugs: ["brew", "other"] })], checkouts: [checkout()] })[0].section, "claude", "one match counts for a PR of two extensions");
+  const unread = rows({ authored, checkouts: [checkout({ lastActivityAt: null, activityUnread: true })] })[0];
+  assert.deepEqual([unread.section, unread.lastActivityAt], ["claude", null], "a checkout git could not read may hold newer work");
 });
 
 test("two checkouts with local work name themselves", () => {

@@ -14,7 +14,7 @@ const INBOUND = `${R} is:open review-requested:chris sort:created-desc`;
 
 /** A GraphQL PullRequest node. @param {number} number @param {Record<string, any>} [o] */
 export function node(number, { paths = ["extensions/alpha/package.json"], more = false, ...o } = {}) {
-  return { number, title: `PR ${number}`, url: `https://github.com/raycast/extensions/pull/${number}`, state: "OPEN", isDraft: false, reviewDecision: null, updatedAt: "2026-12-15T00:00:00Z", mergedAt: null, mergeCommit: null, author: { login: "chris" }, files: { pageInfo: { hasNextPage: more }, nodes: paths.map((/** @type {string} */ path) => ({ path })) }, ...o };
+  return { number, title: `PR ${number}`, url: `https://github.com/raycast/extensions/pull/${number}`, state: "OPEN", isDraft: false, reviewDecision: null, updatedAt: "2026-12-15T00:00:00Z", mergedAt: null, closedAt: null, mergeCommit: null, author: { login: "chris" }, files: { pageInfo: { hasNextPage: more }, nodes: paths.map((/** @type {string} */ path) => ({ path })) }, ...o };
 }
 
 /**
@@ -51,7 +51,7 @@ test("readGithub: pages every search to the end; the closed search starts 30 day
     const r = await read();
     assert.deepEqual(r.errors, []);
     assert.deepEqual(numbers(r.authored), [1, 2, 3, 4]);
-    assert.deepEqual(r.authored[3], { number: 4, title: "PR 4", url: "https://github.com/raycast/extensions/pull/4", author: "chris", state: "MERGED", isDraft: false, reviewDecision: null, updatedAt: "2026-12-15T00:00:00Z", mergedAt: "2026-12-01T00:00:00Z", mergeCommit: "abc", slugs: ["alpha"] });
+    assert.deepEqual(r.authored[3], { number: 4, title: "PR 4", url: "https://github.com/raycast/extensions/pull/4", author: "chris", state: "MERGED", isDraft: false, reviewDecision: null, updatedAt: "2026-12-15T00:00:00Z", mergedAt: "2026-12-01T00:00:00Z", closedAt: null, mergeCommit: "abc", slugs: ["alpha"] });
     assert.deepEqual(numbers(r.inbound), [5]);
     assert.equal(r.inbound[0].author, null, "a deleted account has no author");
   });
@@ -103,4 +103,16 @@ test("readGithub: a publication PR the searches missed is read by number, with i
     assert.deepEqual(calls.filter((c) => c.startsWith("pull ")), ["pull 9"]);
   });
   await withGithub({}, async () => assert.deepEqual((await read([8])).errors, ["PR #8: not found in raycast/extensions"]));
+});
+
+test("readGithub: a publication record's PR closed unmerged before the window is left out; on its first day, or merged, it stays", async () => {
+  const pulls = {
+    6: node(6, { state: "CLOSED", closedAt: "2026-11-15T23:59:59Z" }),
+    7: node(7, { state: "CLOSED", closedAt: "2026-11-16T00:00:00Z" }),
+    8: node(8, { state: "MERGED", mergedAt: "2026-05-01T00:00:00Z", closedAt: "2026-05-01T00:00:00Z" }),
+  };
+  await withGithub({ pulls }, async () => {
+    const r = await read([6, 7, 8]);
+    assert.deepEqual([r.errors, numbers(r.authored)], [[], [7, 8]]);
+  });
 });

@@ -1,21 +1,22 @@
 // Which folders `rx status` scans (docs/commands.md § rx status): $XDG_CONFIG_HOME/raycast-harness/
 // fleet.json, `{ "parents": ["/abs/dir", …] }`. Only `rx status --setup` writes it.
 
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { ensurePrivateDir } from "../attest.mjs";
 import { ArgError, RxError } from "../errors.mjs";
-import { writeJsonAtomic, xdgBase } from "../state.mjs";
+import { ifPresent, writeJsonAtomic, xdgBase } from "../state.mjs";
 
 export const fleetPath = () => join(xdgBase("XDG_CONFIG_HOME", ".config"), "raycast-harness", "fleet.json");
 
 /** The stored folders; null when none were ever configured. @returns {{ parents: string[] } | null} */
 export function readFleet() {
   const file = fleetPath();
-  if (!existsSync(file)) return null;
   let value;
   try {
-    value = JSON.parse(readFileSync(file, "utf8"));
+    const text = ifPresent(() => readFileSync(file, "utf8"));
+    if (text === null) return null;
+    value = JSON.parse(text);
   } catch (e) {
     throw new RxError(`cannot read ${file}: ${/** @type {Error} */ (e).message}`, { id: "input" });
   }
@@ -41,8 +42,8 @@ export function updateFleet({ add, remove, cwd }) {
   const adds = add.map((d) => resolve(cwd, d));
   const removes = remove.map((d) => resolve(cwd, d));
   for (const d of adds) {
-    if (!statSync(d, { throwIfNoEntry: false })?.isDirectory()) throw new ArgError(`--add ${d} is not a directory`);
-    if (removes.some((r) => realOr(r) === realOr(d))) throw new ArgError(`${d} is given to both --add and --remove`);
+    if (!statSync(d, { throwIfNoEntry: false })?.isDirectory()) throw new ArgError(`--add ${JSON.stringify(d)} is not a directory`);
+    if (removes.some((r) => realOr(r) === realOr(d))) throw new ArgError(`${JSON.stringify(d)} is given to both --add and --remove`);
   }
   const before = readFleet()?.parents ?? [];
   /** @param {string[]} list @param {string} d */

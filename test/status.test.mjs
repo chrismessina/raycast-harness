@@ -49,6 +49,22 @@ test("status --setup: a symlink to a folder already listed adds nothing; removin
   });
 });
 
+test("status --setup: a folder name with a line break prints on one line and is stored as it is", async () => {
+  await withConfig(async (dir) => {
+    const odd = join(realpathSync(dir), "a\nb");
+    mkdirSync(odd);
+    const r = await rx(["status", "--setup", "--add", odd, "--remove", join(dir, "c\nd"), "--json"]);
+    assert.deepEqual(r.json.data.parents, [odd]);
+    const [res] = r.json.results;
+    assert.ok(!/\n/.test(res.message + res.details[0].text), JSON.stringify(res));
+    for (const argv of [["--add", join(dir, "e\nf\u001b[2J")], ["--add", odd, "--remove", odd]]) {
+      const bad = await rx(["status", "--setup", ...argv]);
+      assert.equal(bad.code, 2);
+      assert.ok(!bad.stdout.includes("\u001b") && bad.stdout.trim().split("\n").length === 1, JSON.stringify(bad.stdout));
+    }
+  });
+});
+
 test("status --setup: a malformed fleet.json is ERROR input and is left as it was", async () => {
   await withConfig(async (dir) => {
     const [a] = folders(dir, "a");

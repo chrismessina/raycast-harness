@@ -34,6 +34,20 @@ export async function repoStatePathReadOnly(root, ...segments) {
 }
 
 /**
+ * What `read` returns, or null when its file or folder is not there. Any other failure (no
+ * permission, an I/O error) throws: what cannot be read is never reported as absent.
+ * @template T @param {() => T} read @returns {T | null}
+ */
+export function ifPresent(read) {
+  try {
+    return read();
+  } catch (e) {
+    if (["ENOENT", "ENOTDIR"].includes(String(/** @type {NodeJS.ErrnoException} */ (e).code))) return null;
+    throw e;
+  }
+}
+
+/**
  * The repo's rx state directory. Outside a git repository this is ERROR git naming the fix, not
  * git's raw stderr: a scaffold that skipped `git init` is a known state with a known fix. Only
  * git's own discovery failure is translated (asked again in the C locale, so the text is

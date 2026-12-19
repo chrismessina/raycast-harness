@@ -99,11 +99,15 @@ export async function resolveDestination({ top, branch }) {
   const url = list[0];
 
   // `git push <url>` applies url.<base>.pushInsteadOf to the URL again, so it could reach a
-  // repository other than the one ls-remote reads. Any rule that would rewrite this URL is a problem.
-  const rules = await git(["config", "-z", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd: top, allowFail: true });
-  if (rules.code !== 0 && rules.code !== 1) throw new RxError(`git config --get-regexp url.*.pushinsteadof failed: ${rules.stderr.trim() || `exit ${rules.code}`}`, { id: "git" });
-  const prefixes = rules.code === 0 ? rules.stdout.split("\0").filter(Boolean).map((entry) => (entry.includes("\n") ? entry.slice(entry.indexOf("\n") + 1) : "")) : [];
-  if (prefixes.some((p) => p !== "" && url.startsWith(p))) return { source, problem: `a pushInsteadOf rule rewrites ${shownUrl(url)}` };
+  // repository other than the one ls-remote reads. The landing commands push by remote name, which
+  // rewrites once, so there a second insteadOf would send the check elsewhere too. Any such rule is
+  // a problem.
+  const rule = source === "landing" ? "(push)?insteadof" : "pushinsteadof";
+  const rules = await git(["config", "-z", "--get-regexp", `^url\\..*\\.${rule}$`], { cwd: top, allowFail: true });
+  if (rules.code !== 0 && rules.code !== 1) throw new RxError(`git config --get-regexp url.*.${rule} failed: ${rules.stderr.trim() || `exit ${rules.code}`}`, { id: "git" });
+  const entries = rules.code === 0 ? rules.stdout.split("\0").filter((e) => e.includes("\n")).map((e) => ({ key: e.slice(0, e.indexOf("\n")), prefix: e.slice(e.indexOf("\n") + 1) })) : [];
+  const hit = entries.find(({ prefix }) => prefix !== "" && url.startsWith(prefix));
+  if (hit) return { source, problem: `${hit.key.endsWith(".pushinsteadof") ? "a pushInsteadOf" : "an insteadOf"} rule rewrites ${shownUrl(url)}` };
   // `ls-remote <x>` and `push <x>` read a bare word as a remote name, and then reach that remote's
   // fetch URL and push URLs respectively. Only a URL git cannot read as a remote name goes on.
   if (!unambiguousUrl(url)) return { source, problem: `${shownUrl(url)} could name a remote` };
@@ -123,8 +127,8 @@ export async function planPush({ top, branch, parent, cleanup, cleanupLine }) {
   if ("problem" in dest) return { verdict: "WARN", message: `${dest.problem}; not pushed`, details: [], target: null };
   const { remote, url, ref: mergeRef } = dest;
 
-  const ls = await git(["ls-remote", url, mergeRef], { cwd: top, allowFail: true });
-  if (ls.code !== 0) throw new RxError(`git ls-remote ${shownUrl(url)} ${mergeRef} failed: ${shownError(ls, url)}`, { id: "git" });
+  const ls = await gitAt(url, ["ls-remote", url, mergeRef], { cwd: top });
+  if (ls.code !== 0) throw new RxError(`git ls-remote ${shownUrl(url)} ${mergeRef} failed: ${ls.stderr.trim() || `exit ${ls.code}`}`, { id: "git" });
   const tip = ls.stdout.split("\n").map((l) => l.split("\t")).find((f) => f[1] === mergeRef)?.[0] ?? null;
   if (!tip) return { verdict: "WARN", message: `${remote} has no ${mergeRef}; not pushed`, details: [], target: null };
 
@@ -177,11 +181,35 @@ async function landingHint({ top, branch, tip, planned, cleanupLine }) {
 /** A URL as shown in a message: any `user:token@` is left out. @param {string} url */
 export const shownUrl = (url) => url.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/]*@/, "$1");
 
-/** git's stderr with the URL shown as shownUrl shows it. @param {{ code: number, stderr: string }} r @param {string} url */
-export const shownError = (r, url) => r.stderr.trim().replaceAll(url, shownUrl(url)) || `exit ${r.code}`;
+/**
+ * A git call that names `url`. Whatever it says, in stderr or in the error of a timeout or a kill
+ * (which quotes the whole command), shows the URL as shownUrl does. A nonzero exit is returned.
+ * @param {string} url @param {string[]} args @param {{ cwd: string, env?: NodeJS.ProcessEnv }} opts
+ */
+export async function gitAt(url, args, opts) {
+  const shown = (/** @type {string} */ s) => s.replaceAll(url, shownUrl(url));
+  try {
+    const r = await git(args, { ...opts, allowFail: true });
+    return { ...r, stderr: shown(r.stderr) };
+  } catch (e) {
+    if (e instanceof RxError) e.message = shown(e.message);
+    throw e;
+  }
+}
 
-/** A word for a command to copy: bare when safe, else single-quoted. @param {string} w */
-export const shellWord = (w) => (/^[\w./@+:-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
+/** Characters that would break a printed line. */
+const UNPRINTABLE = /[\p{Cc}\u2028\u2029]/u;
+/**
+ * A word for a command to copy: bare when safe, else single-quoted; one that would break the line
+ * is `$'…'` (zsh, bash) with those characters as octal bytes, so the command still names it exactly.
+ * @param {string} w
+ */
+export function shellWord(w) {
+  if (/^[\w./@+:-]+$/.test(w)) return w;
+  if (!UNPRINTABLE.test(w)) return `'${w.replace(/'/g, `'\\''`)}'`;
+  const octal = (/** @type {string} */ c) => [...Buffer.from(c)].map((b) => `\\${b.toString(8).padStart(3, "0")}`).join("");
+  return `$'${[...w].map((c) => (UNPRINTABLE.test(c) ? octal(c) : /['\\]/.test(c) ? `\\${c}` : c)).join("")}'`;
+}
 
 /**
  * Can git not read `url` as a remote name? A `<scheme>://` URL, an scp-style `<user>@<host>:<path>`
@@ -200,6 +228,6 @@ export function unambiguousUrl(url) {
  * @param {{ top: string, url: string, mergeRef: string, tip: string, commit: string }} o
  */
 export async function push({ top, url, mergeRef, tip, commit }) {
-  const r = await git(["push", "--no-follow-tags", `--force-with-lease=${mergeRef}:${tip}`, url, `${commit}:${mergeRef}`], { cwd: top, allowFail: true });
-  if (r.code !== 0) throw new RxError(`git push to ${shownUrl(url)} ${mergeRef} failed: ${shownError(r, url)}`, { id: "git" });
+  const r = await gitAt(url, ["push", "--no-follow-tags", `--force-with-lease=${mergeRef}:${tip}`, url, `${commit}:${mergeRef}`], { cwd: top });
+  if (r.code !== 0) throw new RxError(`git push to ${shownUrl(url)} ${mergeRef} failed: ${r.stderr.trim() || `exit ${r.code}`}`, { id: "git" });
 }

@@ -7,12 +7,12 @@ import { transport } from "../pr/transport.mjs";
 /**
  * @typedef {{
  *   number: number, title: string, url: string, author: string | null, state: "OPEN" | "CLOSED" | "MERGED", isDraft: boolean,
- *   reviewDecision: string | null, updatedAt: string, mergedAt: string | null, mergeCommit: string | null, slugs: string[],
+ *   reviewDecision: string | null, updatedAt: string, mergedAt: string | null, closedAt: string | null, mergeCommit: string | null, slugs: string[],
  * }} Pr  `slugs`: the extensions whose files it changes, sorted
  */
 
 const CLOSED_WINDOW_MS = 30 * 86_400_000;
-const FIELDS = "number title url state isDraft reviewDecision updatedAt mergedAt mergeCommit{oid} author{login} files(first:100){pageInfo{hasNextPage} nodes{path}}";
+const FIELDS = "number title url state isDraft reviewDecision updatedAt mergedAt closedAt mergeCommit{oid} author{login} files(first:100){pageInfo{hasNextPage} nodes{path}}";
 const SEARCH = `query($q:String!,$after:String){search(type:ISSUE,first:50,query:$q,after:$after){pageInfo{hasNextPage endCursor} nodes{... on PullRequest{${FIELDS}}}}}`;
 const PULL = `query($n:Int!){repository(owner:"raycast",name:"extensions"){pullRequest(number:$n){${FIELDS}}}}`;
 
@@ -56,7 +56,8 @@ export async function readGithub({ now, publicationPrs }) {
       if (!found) throw new RxError("not found in raycast/extensions", { id: "github" });
       return toPr(found);
     });
-    if (pr) authored.set(n, pr);
+    // The search's own window, so a record does not keep a long-closed PR on the board.
+    if (pr && !(pr.state === "CLOSED" && String(pr.closedAt).slice(0, 10) < since)) authored.set(n, pr);
   }
   return { authored: [...authored.values()], inbound: inbound ?? [], errors };
 }
@@ -91,6 +92,6 @@ async function toPr(node) {
     ? (await transport().getJsonPages(`repos/raycast/extensions/pulls/${node.number}/files?per_page=100`)).map((f) => f.filename)
     : (node.files?.nodes ?? []).map((/** @type {{ path: string }} */ f) => f.path);
   const slugs = [...new Set(paths.flatMap((p) => /^extensions\/([^/]+)\//.exec(p)?.[1] ?? []))].sort();
-  const { number, title, url, state, isDraft, reviewDecision, updatedAt, mergedAt } = node;
-  return { number, title, url, author: node.author?.login ?? null, state, isDraft, reviewDecision, updatedAt, mergedAt, mergeCommit: node.mergeCommit?.oid ?? null, slugs };
+  const { number, title, url, state, isDraft, reviewDecision, updatedAt, mergedAt, closedAt } = node;
+  return { number, title, url, author: node.author?.login ?? null, state, isDraft, reviewDecision, updatedAt, mergedAt, closedAt, mergeCommit: node.mergeCommit?.oid ?? null, slugs };
 }

@@ -57,7 +57,7 @@ export const spec = {
   network:
     "GitHub API through the transport (the pull request, its commits, each raycastbot commit, two tree listings, the authenticated user and that user's SSH signing keys); the published-copy refresh (git fetch of raycast/extensions into the cache); git ls-remote and git push of the current branch's upstream URL; git fetch of the destination ref",
   state:
-    "reads repo/publication.json; refreshes cache/upstream/; creates the signing key on first need (never under --dry-run); without --dry-run writes the adopted blobs, a tree and the signed commit into the object database, then under index.lock sets the adopted paths' index entries (keeping every other entry), writes the adopted files into the payload and moves the current branch by one commit (update-ref against its old value), then pushes that commit; then writes repo/post-merge/<N>.json when the destination holds the cleanup and removes it otherwise (that check fetches one ref, writing FETCH_HEAD and objects only); under --dry-run writes nothing outside the cache",
+    "reads repo/publication.json; refreshes cache/upstream/; creates the signing key on first need (never under --dry-run); without --dry-run writes the adopted blobs, a tree and the signed commit into the object database, then under index.lock sets the adopted paths' index entries (keeping every other entry), writes the adopted files into the payload and moves the current branch by one commit (update-ref against its old value), then pushes that commit; then writes repo/post-merge/<N>.json when the destination holds the cleanup, having removed any earlier one at the start (that check fetches one ref, writing FETCH_HEAD and objects only); under --dry-run writes nothing outside the cache",
   checks: {
     "post-merge-pr": { description: "the PR's head is ext/<name> and it merged (N/A when open or closed unmerged)", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-rewrites": { description: "raycastbot's trailing commits on the PR branch modified or added only files inside the extension", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
@@ -116,31 +116,28 @@ export async function run({ args, root, results, log }) {
     for (const id of STEPS) if (!emitted.has(id)) results.na(id, `not reached: ${why}`);
     return { data };
   };
-  /** A run that ends early knows nothing about the destination, so an earlier record goes. @param {string} why */
-  const stop = async (why) => {
-    // Best effort: a record that cannot be removed must not replace the result that stopped the run.
-    if (!dryRun && data.pr !== null) await removeRecord(dir, data.pr).catch(() => {});
-    return done(why);
-  };
-
   try {
     const given = positionalPr(args.positionals.pr);
+    const publication = async () => readPublication(await repoStatePathReadOnly(dir, PUBLICATION_FILE));
+    const n = given ?? recordedPr(await publication());
+    data.pr = n;
+    // An earlier record goes before anything else is read, so that however this run ends, only one
+    // that checks the destination again says complete. If it cannot be removed, the run stops.
+    if (!dryRun) await removeRecord(dir, n);
     const name = readName(dir);
     const repo = await localRepo(dir);
-    const rec = readPublication(await repoStatePathReadOnly(dir, PUBLICATION_FILE));
-    const n = given ?? recordedPr(rec);
-    data.pr = n;
+    const rec = await publication();
 
     // 1. The pull request.
     current = "post-merge-pr";
     const pull = await readPull(n);
     if (pull.ref !== `ext/${name}`) {
       record("FAIL", current, `#${n} is ${pull.ref}, not this extension's PR`);
-      return stop(`${current} did not pass`);
+      return done(`${current} did not pass`);
     }
     if (!pull.merged) {
       record("N/A", current, pull.state === "open" ? `#${n} is open, not merged; nothing to clean up` : `#${n} was closed without merging`);
-      return stop("post-merge-pr found no merge");
+      return done("post-merge-pr found no merge");
     }
     data.merged = true;
     data.mergeCommit = pull.mergeSha;
@@ -151,7 +148,7 @@ export async function run({ args, root, results, log }) {
     const rw = await readRewrites({ n, name, record: rec });
     if (rw.status === "fail") {
       record("FAIL", current, rw.message, rw.details);
-      return stop(`${current} did not pass`);
+      return done(`${current} did not pass`);
     }
     data.rewrites = rw.run;
     record("PASS", current, rw.message, rw.details);
@@ -163,7 +160,7 @@ export async function run({ args, root, results, log }) {
     const steps = (cacheRoot) =>
       adoptAndCommit({ top: repo.top, prefix: repo.prefix, name, cacheRoot, paths: rw.paths, n, mergeSha: /** @type {string} */ (pull.mergeSha), dryRun, data, record, setCurrent: (id) => (current = id) });
     const plan = await withPublishedCopy({ name, refresh: true, log }, async (copy) => steps(copy.published && copy.directory && rw.paths.length ? await topLevel(copy.directory) : null));
-    if (plan.stop) return stop(plan.stop);
+    if (plan.stop) return done(plan.stop);
 
     // 7. The record, on every run that got past step 5, however the push went.
     const settle = async () => {
@@ -187,7 +184,6 @@ export async function run({ args, root, results, log }) {
         }
       }
       if (!held.holds) {
-        await removeRecord(dir, n);
         record("N/A", current, held.why);
         return done("");
       }
@@ -241,7 +237,7 @@ export async function run({ args, root, results, log }) {
       results.error(current, `${cause}: ${message}`, details);
       emitted.add(current);
     }
-    return stop(`${current ?? cause} did not pass`);
+    return done(`${current ?? cause} did not pass`);
   }
 }
 

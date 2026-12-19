@@ -14,7 +14,7 @@ import { writePublication } from "../src/publication.mjs";
 import { _setInstallStopForTests } from "../src/post-merge/install.mjs";
 import { readRecord, recordPath, writeRecord } from "../src/post-merge/record.mjs";
 import { _setBeforeSignForTests } from "../src/post-merge/commit.mjs";
-import { resolveDestination, shownUrl, unambiguousUrl } from "../src/post-merge/push.mjs";
+import { gitAt, resolveDestination, shownUrl, unambiguousUrl } from "../src/post-merge/push.mjs";
 
 // `rx post-merge` (docs/commands.md § rx post-merge), the validate phase and --dry-run. Every run
 // uses a fake GitHub transport that throws on any request it does not expect, a fake
@@ -1227,6 +1227,19 @@ test("resolveDestination: landing remote with two push URLs → problem; the lan
   });
 });
 
+test("resolveDestination: an insteadOf rule that rewrites the landing URL again → problem, since the printed push by remote name would not follow it", async () => {
+  await withFixture({}, async (fx) => {
+    const [a] = await threeRemotes(fx);
+    await g(fx.top, ["config", `url.${a}.insteadOf`, fx.bare]);
+    await g(fx.top, ["config", "remote.origin.url", "start:"]);
+    await g(fx.top, ["config", `url.${fx.bare}.insteadOf`, "start:"]);
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "feature/x" }), { source: "landing", problem: `an insteadOf rule rewrites ${fx.bare}` });
+    const main = await resolveDestination({ top: fx.top, branch: "main" });
+    assert.equal("url" in main && main.url, fx.bare, "an upstream push names the URL, so git rewrites it the same way for the push and the check");
+  });
+});
+
 // ---- post-merge-record: the destination holds the merged content --------------------------------
 
 const STALE_RECORD = { pr: N, mergeCommit: MERGE, outcome: /** @type {const} */ ("complete"), at: "2026-11-22T00:00:00.000Z" };
@@ -1248,6 +1261,38 @@ test("post-merge-record: a real run that pushes writes complete", async () => {
       assert.deepEqual(r.data.record, { outcome: "complete", at: rec.at });
     });
   }
+});
+
+test("post-merge-record: the old record is gone before the first network call; one that cannot be removed stops the run", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const file = await recordPath(fx.root, N);
+    await writeRecord(fx.root, STALE_RECORD);
+    /** @type {boolean[]} */
+    const seen = [];
+    setTransport(/** @type {any} */ (new Proxy(/** @type {any} */ (fx.t), { get: (t, k) => (typeof t[k] === "function" ? (/** @type {any[]} */ ...a) => { seen.push(existsSync(file)); return t[k](...a); } : t[k]) })));
+    await pm(fx, APPLY);
+    assert.equal(seen[0], false);
+
+    await writeRecord(fx.root, STALE_RECORD);
+    chmodSync(join(file, ".."), 0o500);
+    seen.length = 0;
+    const r = await pm(fx, APPLY);
+    chmodSync(join(file, ".."), 0o700);
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(r.by.input.message, /^cannot remove the cleanup record .*4242\.json: EACCES/);
+    assert.equal(seen.length, 0);
+  });
+});
+
+test("post-merge-record: a stop before the PR is read still removes the named PR's record", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const file = await recordPath(fx.root, N);
+    await writeRecord(fx.root, STALE_RECORD);
+    writeFileSync(join(file, "..", "..", "publication.json"), "{");
+    const r = await pm(fx, APPLY);
+    assert.equal(r.code, 2, r.stdout);
+    assert.equal(existsSync(file), false);
+  });
 });
 
 test("post-merge-record: a dry run writes nothing and keeps the record it finds", async () => {
@@ -1387,6 +1432,18 @@ test("readRecord: absent → null; malformed, or another PR's → ERROR input", 
       writeFileSync(file, bad);
       await assert.rejects(readRecord(fx.root, N), (/** @type {any} */ e) => e.id === "input" && e.message.includes(file));
     }
+  });
+});
+
+test("gitAt: a git call that is killed or fails never shows the URL's credentials", async () => {
+  await withTempDir(async (dir) => {
+    const url = "https://me:ghp_secret@github.com/o/r.git";
+    const stub = (/** @type {string} */ body) => writeFileSync(join(dir, "git"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const opts = { cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin` } };
+    stub("kill -9 $$");
+    await assert.rejects(gitAt(url, ["ls-remote", url], opts), (/** @type {any} */ e) => e.message.includes("https://github.com/o/r.git") && !e.message.includes("ghp_secret"));
+    stub('echo "fatal: unable to access $2" >&2; exit 128');
+    assert.equal((await gitAt(url, ["ls-remote", url], opts)).stderr.trim(), "fatal: unable to access https://github.com/o/r.git");
   });
 });
 

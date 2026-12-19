@@ -67,9 +67,10 @@ export async function run({ args, cwd, results, log }) {
   if (ext !== null) throw new ArgError("--ext does not go with --setup");
   if (!add.length && !remove.length) throw new ArgError("rx status --setup needs at least one --add or --remove");
   const { path, parents, missing } = updateFleet({ add, remove, cwd });
-  const details = parents.map((text) => ({ text }));
-  if (missing.length) results.warn("status-setup", `saved ${path}: ${parents.length} folder(s); not in the list: ${missing.join(", ")}`, details);
-  else results.pass("status-setup", `saved ${path}: ${parents.length} folder(s)`, details);
+  const details = parents.map((p) => ({ text: clean(p) }));
+  const saved = clean(`saved ${path}: ${parents.length} folder(s)`);
+  if (missing.length) results.warn("status-setup", `${saved}; not in the list: ${clean(missing.join(", "))}`, details);
+  else results.pass("status-setup", saved, details);
   return { data: { path, parents } };
 }
 

@@ -17,7 +17,7 @@ import { isWorking } from "./local.mjs";
  * }} Row
  *   `slug` is for display (`a+b`, `(none)`); `slugs` is what `--ext` matches. `checkout` is set only
  *   when exactly one matches. `lastActivityAt` of a Merged row is the merge, since that is how long
- *   its cleanup has been owed.
+ *   its cleanup has been owed; it is null when a matching checkout's activity could not be read.
  */
 
 const DAY_MS = 86_400_000;
@@ -43,8 +43,8 @@ export function buildRows({ checkouts, authored, inbound, now }) {
 
 /**
  * Is there nothing left to do for this merged PR? A checkout recorded its cleanup, it touched no
- * extension, or a later merge of the same extensions replaced what it shipped: `rx post-merge`
- * refuses the older one then, and the later one's cleanup brings the checkout up to date.
+ * extension, or a later PR of the same extensions merged: every release rewrites CHANGELOG.md, so
+ * `rx post-merge` refuses the older one from then on and its row could never clear.
  * @param {Pr} p @param {Pr[]} authored @param {Checkout[]} checkouts
  */
 function isSettled(p, authored, checkouts) {
@@ -62,7 +62,7 @@ function authoredRow(p, checkouts) {
   const matching = checkouts.filter((c) => p.slugs.includes(c.slug));
   const only = p.slugs.length === 1 && matching.length === 1 ? matching[0] : null;
   const { stage, owner, action } = nextStep(p, matching, only);
-  const lastActivityAt = p.state === "MERGED" ? p.mergedAt : [p.updatedAt, only?.lastActivityAt ?? ""].reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
+  const lastActivityAt = p.state === "MERGED" ? p.mergedAt : matching.some((c) => c.activityUnread) ? null : [p.updatedAt, ...matching.map((c) => c.lastActivityAt ?? "")].reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
   return { ...prFields(p), item: "authored", stage, owner, action, checkout: only?.path ?? null, checkouts: matching.map((c) => c.path), lastActivityAt, section: SECTION_OF[owner] };
 }
 

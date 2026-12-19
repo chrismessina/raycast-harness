@@ -2,11 +2,11 @@
 // `post-merge-record`): `post-merge/<N>.json` in the repo state, present only while the destination
 // branch was last seen holding raycastbot's content for every file it rewrote.
 
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { RxError } from "../errors.mjs";
 import { git } from "../git.mjs";
-import { repoStatePath, repoStatePathReadOnly, writeJsonAtomic } from "../state.mjs";
-import { shownError, shownUrl } from "./push.mjs";
+import { ifPresent, repoStatePath, repoStatePathReadOnly, writeJsonAtomic } from "../state.mjs";
+import { gitAt, shownUrl } from "./push.mjs";
 
 /** @typedef {{ pr: number, mergeCommit: string, outcome: "complete", at: string }} CleanupRecord */
 
@@ -23,9 +23,14 @@ export async function writeRecord(root, rec) {
   return file;
 }
 
-/** Remove PR `n`'s record; nothing to do when there is none. @param {string} root @param {number} n */
+/** Remove PR `n`'s record; nothing to do when there is none, ERROR input when it cannot go. @param {string} root @param {number} n */
 export async function removeRecord(root, n) {
-  rmSync(await repoStatePathReadOnly(root, RECORD_DIR, `${n}.json`), { force: true });
+  const file = await repoStatePathReadOnly(root, RECORD_DIR, `${n}.json`);
+  try {
+    ifPresent(() => rmSync(file));
+  } catch (e) {
+    throw new RxError(`cannot remove the cleanup record ${file}: ${/** @type {Error} */ (e).message}`, { id: "input" });
+  }
 }
 
 /**
@@ -35,11 +40,12 @@ export async function removeRecord(root, n) {
  */
 export async function readRecord(root, n) {
   const file = await repoStatePathReadOnly(root, RECORD_DIR, `${n}.json`);
-  if (!existsSync(file)) return null;
   /** @type {any} */
   let rec;
   try {
-    rec = JSON.parse(readFileSync(file, "utf8"));
+    const text = ifPresent(() => readFileSync(file, "utf8"));
+    if (text === null) return null;
+    rec = JSON.parse(text);
   } catch (e) {
     throw new RxError(`cleanup record ${file} is unreadable: ${/** @type {Error} */ (e).message}`, { id: "input" });
   }
@@ -54,8 +60,8 @@ export async function readRecord(root, n) {
  * @returns {Promise<{ holds: true } | { holds: false, why: string }>}
  */
 export async function destinationHolds({ top, dest, rows }) {
-  const fetched = await git(["-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", dest.url, dest.ref], { cwd: top, allowFail: true });
-  if (fetched.code !== 0) return { holds: false, why: `not complete: fetch failed: ${shownError(fetched, dest.url).split("\n")[0]}` };
+  const fetched = await gitAt(dest.url, ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", dest.url, dest.ref], { cwd: top });
+  if (fetched.code !== 0) return { holds: false, why: `not complete: fetch failed: ${fetched.stderr.trim().split("\n")[0] || `exit ${fetched.code}`}` };
   const missing = await missingAt({ top, commit: "FETCH_HEAD", rows });
   return missing === null ? { holds: true } : { holds: false, why: `not complete: ${shownUrl(dest.url)} ${dest.ref} does not hold the merged ${missing}` };
 }
