@@ -1,0 +1,64 @@
+// The cleanup record `rx post-merge` leaves for `rx status` (docs/commands.md § rx post-merge,
+// `post-merge-record`): `post-merge/<N>.json` in the repo state, present only while the destination
+// branch was last seen holding raycastbot's content for every file it rewrote.
+
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { RxError } from "../errors.mjs";
+import { git } from "../git.mjs";
+import { repoStatePath, repoStatePathReadOnly, writeJsonAtomic } from "../state.mjs";
+import { shownError, shownUrl } from "./push.mjs";
+
+/** @typedef {{ pr: number, mergeCommit: string, outcome: "complete", at: string }} CleanupRecord */
+
+/** The records' directory under the repo state. */
+export const RECORD_DIR = "post-merge";
+
+/** Where PR `n`'s record is written. @param {string} root @param {number} n */
+export const recordPath = (root, n) => repoStatePath(root, RECORD_DIR, `${n}.json`);
+
+/** @param {string} root @param {CleanupRecord} rec @returns {Promise<string>} the file written */
+export async function writeRecord(root, rec) {
+  const file = await recordPath(root, rec.pr);
+  writeJsonAtomic(file, rec);
+  return file;
+}
+
+/** Remove PR `n`'s record; nothing to do when there is none. @param {string} root @param {number} n */
+export async function removeRecord(root, n) {
+  rmSync(await repoStatePathReadOnly(root, RECORD_DIR, `${n}.json`), { force: true });
+}
+
+/**
+ * PR `n`'s record, creating nothing. Absent → null; unreadable, malformed or another PR's → ERROR input.
+ * @param {string} root @param {number} n
+ * @returns {Promise<CleanupRecord | null>}
+ */
+export async function readRecord(root, n) {
+  const file = await repoStatePathReadOnly(root, RECORD_DIR, `${n}.json`);
+  if (!existsSync(file)) return null;
+  /** @type {any} */
+  let rec;
+  try {
+    rec = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    throw new RxError(`cleanup record ${file} is unreadable: ${/** @type {Error} */ (e).message}`, { id: "input" });
+  }
+  if (rec?.pr !== n || rec.outcome !== "complete" || typeof rec.mergeCommit !== "string" || typeof rec.at !== "string") throw new RxError(`cleanup record ${file} is malformed; run rx post-merge ${n} again`, { id: "input" });
+  return rec;
+}
+
+/**
+ * Does the destination branch hold raycastbot's content for every rewritten file? Fetches that one
+ * ref by URL: FETCH_HEAD and objects are written, no ref or tag moves.
+ * @param {{ top: string, dest: { url: string, ref: string }, rows: import("./decide.mjs").PathPlan[] }} o
+ * @returns {Promise<{ holds: true } | { holds: false, why: string }>}
+ */
+export async function destinationHolds({ top, dest, rows }) {
+  const fetched = await git(["-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", dest.url, dest.ref], { cwd: top, allowFail: true });
+  if (fetched.code !== 0) return { holds: false, why: `not complete: fetch failed: ${shownError(fetched, dest.url).split("\n")[0]}` };
+  for (const r of rows) {
+    const blob = await git(["rev-parse", "--verify", "--quiet", `FETCH_HEAD:${r.repoPath}`], { cwd: top, allowFail: true });
+    if (blob.code !== 0 || blob.stdout.trim() !== r.post.blob) return { holds: false, why: `not complete: ${shownUrl(dest.url)} ${dest.ref} does not hold the merged ${r.repoPath}` };
+  }
+  return { holds: true };
+}

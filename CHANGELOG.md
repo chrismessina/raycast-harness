@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New
+
+- `rx post-merge` records a cleanup as complete once the destination branch holds it (`post-merge-record`).
+
 ### Changed
 
 - `rx pr verify` and `rx greptile wait` report a merged PR and name the next command, `rx post-merge <N>`.
@@ -9,6 +13,7 @@
 ### Fixed
 
 - `rx post-merge` run again after a successful push says `already pushed`, not that the remote moved.
+- `rx post-merge` leaves credentials out of the push URLs it prints.
 
 ## 0.7.3
 

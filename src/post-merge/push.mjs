@@ -103,10 +103,10 @@ export async function resolveDestination({ top, branch }) {
   const rules = await git(["config", "-z", "--get-regexp", "^url\\..*\\.pushinsteadof$"], { cwd: top, allowFail: true });
   if (rules.code !== 0 && rules.code !== 1) throw new RxError(`git config --get-regexp url.*.pushinsteadof failed: ${rules.stderr.trim() || `exit ${rules.code}`}`, { id: "git" });
   const prefixes = rules.code === 0 ? rules.stdout.split("\0").filter(Boolean).map((entry) => (entry.includes("\n") ? entry.slice(entry.indexOf("\n") + 1) : "")) : [];
-  if (prefixes.some((p) => p !== "" && url.startsWith(p))) return { source, problem: `a pushInsteadOf rule rewrites ${url}` };
+  if (prefixes.some((p) => p !== "" && url.startsWith(p))) return { source, problem: `a pushInsteadOf rule rewrites ${shownUrl(url)}` };
   // `ls-remote <x>` and `push <x>` read a bare word as a remote name, and then reach that remote's
   // fetch URL and push URLs respectively. Only a URL git cannot read as a remote name goes on.
-  if (!unambiguousUrl(url)) return { source, problem: `${url} could name a remote` };
+  if (!unambiguousUrl(url)) return { source, problem: `${shownUrl(url)} could name a remote` };
   return { source, remote: at.remote, url, ref: at.mergeRef, base: at.base };
 }
 
@@ -124,11 +124,11 @@ export async function planPush({ top, branch, parent, cleanup, cleanupLine }) {
   const { remote, url, ref: mergeRef } = dest;
 
   const ls = await git(["ls-remote", url, mergeRef], { cwd: top, allowFail: true });
-  if (ls.code !== 0) throw new RxError(`git ls-remote ${url} ${mergeRef} failed: ${ls.stderr.trim() || `exit ${ls.code}`}`, { id: "git" });
+  if (ls.code !== 0) throw new RxError(`git ls-remote ${shownUrl(url)} ${mergeRef} failed: ${shownError(ls, url)}`, { id: "git" });
   const tip = ls.stdout.split("\n").map((l) => l.split("\t")).find((f) => f[1] === mergeRef)?.[0] ?? null;
   if (!tip) return { verdict: "WARN", message: `${remote} has no ${mergeRef}; not pushed`, details: [], target: null };
 
-  if (tip === cleanup) return { verdict: "PASS", message: `already pushed: ${url} ${mergeRef} is ${tip.slice(0, 7)}`, details: [], target: null };
+  if (tip === cleanup) return { verdict: "PASS", message: `already pushed: ${shownUrl(url)} ${mergeRef} is ${tip.slice(0, 7)}`, details: [], target: null };
   if (tip !== parent) {
     const ancestor = await git(["merge-base", "--is-ancestor", tip, parent], { cwd: top, allowFail: true });
     if (ancestor.code !== 0) return { verdict: "WARN", message: `${remote} ${mergeRef} has moved past this branch; not pushed`, details: [], target: null };
@@ -139,7 +139,7 @@ export async function planPush({ top, branch, parent, cleanup, cleanupLine }) {
     });
     return { verdict: "WARN", message: `${branch} has ${commits.length} other unpushed commit(s); not pushed, so nothing else leaves without you`, details: commits, target: null };
   }
-  return { verdict: "PASS", message: `would push to ${url} ${mergeRef}`, details: [], target: { remote, url, mergeRef, tip } };
+  return { verdict: "PASS", message: `would push to ${shownUrl(url)} ${mergeRef}`, details: [], target: { remote, url, mergeRef, tip } };
 }
 
 /**
@@ -174,6 +174,12 @@ async function landingHint({ top, branch, tip, planned, cleanupLine }) {
   return { verdict: "N/A", message: `${branch} has no upstream branch; not pushed. To land it on ${remote}'s ${dest} (${ahead}; the push sends only those ${remote} lacks): ${cmd}`, details };
 }
 
+/** A URL as shown in a message: any `user:token@` is left out. @param {string} url */
+export const shownUrl = (url) => url.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/]*@/, "$1");
+
+/** git's stderr with the URL shown as shownUrl shows it. @param {{ code: number, stderr: string }} r @param {string} url */
+export const shownError = (r, url) => r.stderr.trim().replaceAll(url, shownUrl(url)) || `exit ${r.code}`;
+
 /** A word for a command to copy: bare when safe, else single-quoted. @param {string} w */
 const shellWord = (w) => (/^[\w./@+:-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
 
@@ -195,5 +201,5 @@ export function unambiguousUrl(url) {
  */
 export async function push({ top, url, mergeRef, tip, commit }) {
   const r = await git(["push", "--no-follow-tags", `--force-with-lease=${mergeRef}:${tip}`, url, `${commit}:${mergeRef}`], { cwd: top, allowFail: true });
-  if (r.code !== 0) throw new RxError(`git push to ${url} ${mergeRef} failed: ${r.stderr.trim() || `exit ${r.code}`}`, { id: "git" });
+  if (r.code !== 0) throw new RxError(`git push to ${shownUrl(url)} ${mergeRef} failed: ${shownError(r, url)}`, { id: "git" });
 }
