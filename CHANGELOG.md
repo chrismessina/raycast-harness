@@ -4,7 +4,7 @@
 
 ### New
 
-- `rx status` lists every open item across your extensions: its goal, its stage and who has the next step.
+- `rx status` lists every open item across your extensions: its goal, its stage and who has the next step. In a terminal it prints in color, wrapped to the window; `--recent <n>` shows the extensions you touched last, plus any review requests.
 - `rx post-merge` records a cleanup as complete once the destination branch holds it (`post-merge-record`).
 
 ### Changed

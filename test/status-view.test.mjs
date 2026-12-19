@@ -1,0 +1,112 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { stripVTControlCharacters } from "node:util";
+import { buildRows, mostRecent } from "../src/status/board.mjs";
+import { folderNames, fullAction, renderBoard, shortAction, textWidth, tilde, wrap } from "../src/status/view.mjs";
+
+// The terminal view of `rx status` (docs/commands.md § rx status, "On a terminal"). What it looks
+// like is for a person to judge; these pin that nothing is lost, overflows or leaks an escape.
+
+const NOW = Date.parse("2026-12-16T12:00:00Z");
+const ago = (/** @type {number} */ days) => new Date(NOW - days * 86_400_000).toISOString();
+/** @param {Record<string, any>} o @returns {any} */
+const pr = (o) => ({ number: 10, title: "Reliable tap installs", url: "https://x/10", author: "me", state: "OPEN", isDraft: false, reviewDecision: null, updatedAt: ago(1), mergedAt: null, mergeCommit: null, slugs: ["brew"], ...o });
+const merged = (/** @type {Record<string, any>} */ o) => pr({ state: "MERGED", mergedAt: ago(9), ...o });
+/** @param {Record<string, any>} o @returns {any} */
+const checkout = (o) => ({ slug: "brew", path: "/home/me/code/raycast-brew", description: "Homebrew", changelogTop: null, handoff: false, dirty: false, ahead: false, lastActivityAt: ago(1), activityUnread: false, publicationPr: null, records: new Set(), ...o });
+const rows = (/** @type {any} */ o) => buildRows({ checkouts: [], authored: [], inbound: [], now: NOW, ...o });
+
+/** @param {any[]} list @param {Record<string, any>} [o] */
+const view = (list, o = {}) => renderBoard({
+  scope: { verdict: "PASS", message: "1 open item(s)", details: [] }, errors: [], now: NOW, home: "/home/me", columns: 180, color: false, source: null,
+  sections: [{ name: "CLAUDE", empty: "nothing", rows: list }], ...o,
+});
+
+test("wrap: whole words, a word longer than the line is split, wide characters count double", () => {
+  const lines = (/** @type {string} */ s, /** @type {number} */ w) => wrap([{ text: s }], w).map((l) => l.map((x) => x.text).join(" "));
+  assert.deepEqual(lines("one two three", 7), ["one two", "three"]);
+  assert.deepEqual(lines("a abcdefgh b", 4), ["a", "abcd", "efgh", "b"]);
+  assert.deepEqual(lines("", 4), [""]);
+  assert.equal(textWidth("日本 🍺e\u0301"), 8);
+  assert.deepEqual(["⚠️", "❤️", "1️⃣", "🇺🇸", "👩‍💻", "⚠", "é"].map(textWidth), [2, 2, 2, 2, 2, 1, 1]);
+  assert.deepEqual(lines("日本語", 4), ["日本", "語"]);
+});
+
+test("no line is wider than the terminal at any width, and every word survives", () => {
+  const list = rows({
+    authored: [merged({ title: "Search Mode dropdown, fix dead-end search row ".repeat(4) }), pr({ number: 11, slugs: ["a-rather-long-extension-name-that-overflows", "otty"], title: "日本語のタイトル" })],
+    checkouts: [checkout({})],
+  });
+  for (const columns of [20, 40, 80, 120, 180, 300]) {
+    const out = view(list, { columns });
+    for (const l of out.split("\n")) assert.ok(textWidth(l) <= columns, `${columns}: ${textWidth(l)} ${l}`);
+    const joined = out.replace(/\s+/g, "");
+    assert.equal(joined.match(/dropdown/g)?.length, 4, String(columns));
+  }
+});
+
+test("the board names folders, not paths, and every checkout shown stays told apart", () => {
+  const short = (/** @type {any[]} */ list) => list.map((r) => shortAction(r, folderNames(list, "/home/me")));
+  const two = [checkout({}), checkout({ path: "/home/me/code/raycast-brew-2" })];
+  assert.deepEqual(short(rows({ authored: [merged({})], checkouts: two })), ["pick the checkout (raycast-brew, raycast-brew-2), then rx post-merge 10"]);
+  // The folder is said when the extension's name does not already give it.
+  const only = (/** @type {string} */ path) => rows({ authored: [merged({})], checkouts: [checkout({ path })] });
+  assert.deepEqual(short(only("/home/me/code/raycast-brew")), ["rx post-merge 10"]);
+  assert.deepEqual(short(only("/home/me/code/brew")), ["rx post-merge 10"]);
+  assert.deepEqual(short(only("/home/me/code/taps")), ["rx post-merge 10 (in taps)"]);
+  const taps = { path: "/home/me/code/taps" };
+  assert.deepEqual(short(rows({ checkouts: [checkout({ ...taps, dirty: true })] })), ["read the goal, propose the next step (in taps)"]);
+  assert.deepEqual(short(rows({ authored: [pr({ isDraft: true })], checkouts: [checkout(taps)] })), ["run raycast-pr-loop (in taps)"]);
+  assert.deepEqual(short(rows({ authored: [pr({ reviewDecision: "CHANGES_REQUESTED" })], checkouts: [checkout(taps)] })), ["address the requested changes (in taps)"]);
+  assert.deepEqual(short(rows({ authored: [pr({})], checkouts: [checkout(taps)] })), ["review"], "nobody here runs that step");
+  assert.deepEqual(short(rows({ checkouts: [checkout({ dirty: true }), checkout({ ...taps, dirty: true })] })), ["read the goal, propose the next step (in raycast-brew)", "read the goal, propose the next step (in taps)"]);
+  for (const o of [{ isDraft: true }, { reviewDecision: "CHANGES_REQUESTED" }, { state: "CLOSED" }]) {
+    assert.match(short(rows({ authored: [pr(o)], checkouts: two }))[0], / \(in raycast-brew or raycast-brew-2\)$/);
+    assert.match(short(rows({ authored: [pr({ ...o, slugs: ["brew", "otty"] })], checkouts: [checkout(taps)] }))[0], / \(in taps\)$/);
+    assert.ok(!short(rows({ authored: [pr(o)] }))[0].includes("(in"), "no checkout, nothing to name");
+  }
+  // Two folders of one name, in one row or across rows, keep their paths.
+  const same = [checkout({ path: "/home/me/a/raycast-brew", dirty: true }), checkout({ path: "/b/raycast-brew", dirty: true })];
+  assert.match(short(rows({ authored: [merged({})], checkouts: same }))[0], /\(~\/a\/raycast-brew, \/b\/raycast-brew\)/);
+  assert.deepEqual(short(rows({ checkouts: same })).map((s) => s.slice(s.indexOf("(in"))), ["(in ~/a/raycast-brew)", "(in /b/raycast-brew)"]);
+  // A folder name is text, never a replacement pattern.
+  assert.deepEqual(short(rows({ authored: [merged({})], checkouts: [checkout({ path: "/a/$`" }), checkout({ path: "/b/$&" })] })), ["pick the checkout ($`, $&), then rx post-merge 10"]);
+  assert.ok(!view(rows({ authored: [merged({})], checkouts: [checkout({})] })).includes("/home/me"));
+});
+
+test("--ext keeps the command whole on one line to copy, with ~ only where a shell expands it", () => {
+  const [r] = rows({ authored: [merged({})], checkouts: [checkout({})] });
+  const out = view([r], { columns: 40, source: () => "goal from pr-title; checkout /home/me/code/raycast-brew" });
+  assert.ok(out.split("\n").some((l) => l.endsWith("→ rx post-merge 10 --root ~/code/raycast-brew")), out);
+  assert.match(out, /goal from pr-title/);
+  const quoted = rows({ authored: [merged({})], checkouts: [checkout({ path: "/home/me/code /home/me/sub" })] })[0];
+  assert.equal(fullAction(quoted, "/home/me"), "rx post-merge 10 --root '/home/me/code /home/me/sub'");
+  assert.equal(tilde("(/home/me/a, /home/me/b) /home/meg/c", "/home/me"), "(~/a, ~/b) /home/meg/c");
+});
+
+test("color only adds escapes, and a title cannot add its own", () => {
+  const list = rows({ authored: [pr({ title: "red\u001b[31m alert\nnext" })] });
+  const plain = view(list);
+  const colored = view(list, { color: true });
+  assert.ok(!plain.includes("\u001b"));
+  assert.ok(colored.includes("\u001b[") && !colored.includes("\u001b[31m alert"));
+  assert.equal(stripVTControlCharacters(colored), plain);
+});
+
+test("a failed read, an empty section and a warning are all said", () => {
+  const out = view([], { scope: { verdict: "WARN", message: "no open item", details: [{ text: "a hint" }] }, errors: [{ id: "status-local", message: "2 reads failed", details: [{ text: "cannot read /home/me/x" }] }] });
+  for (const s of ["WARN", "no open item", "a hint", "CLAUDE", "nothing", "ERROR", "status-local", "2 reads failed", "cannot read ~/x"]) assert.ok(out.includes(s), `${s}\n${out}`);
+});
+
+test("mostRecent: the n extensions touched last with all their items, newest first; review requests always stay", () => {
+  const list = rows({
+    authored: [pr({ number: 1, slugs: ["old"], updatedAt: ago(20), isDraft: true }), pr({ number: 2, slugs: ["b"], updatedAt: ago(3) }), merged({ number: 3, slugs: ["a"], mergedAt: ago(30) })],
+    checkouts: [checkout({ slug: "a", path: "/x/a", dirty: true, lastActivityAt: ago(1) }), checkout({ slug: "unread", path: "/x/u", dirty: true, lastActivityAt: null, activityUnread: true })],
+    inbound: [pr({ number: 9, slugs: ["theirs"], updatedAt: ago(90) })],
+  });
+  const got = (/** @type {number} */ n) => mostRecent(list, n).map((r) => [r.slug, r.pr]);
+  assert.deepEqual(got(2), [["a", 3], ["a", null], ["b", 2], ["theirs", 9]]);
+  assert.deepEqual(got(1), [["a", 3], ["a", null], ["theirs", 9]]);
+  assert.equal(mostRecent(list, 99).length, list.length);
+  assert.ok(!got(3).some(([s]) => s === "unread"), "an unknown activity time ranks last");
+});

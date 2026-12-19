@@ -94,16 +94,35 @@ function localRow(c, checkouts) {
   return { slug: c.slug, slugs: [c.slug], goal, goalSource, item: "local", stage: "Working", pr: null, url: null, author: null, owner, action: step + where, checkout: c.path, checkouts: [c.path], lastActivityAt: c.lastActivityAt, section: SECTION_OF[owner] };
 }
 
+/**
+ * The rows of the `n` extensions touched last, newest first. An extension is as recent as its
+ * newest row; one whose activity is unknown ranks last. Review requests are other people's
+ * extensions with someone waiting, so they always stay and count toward nothing.
+ * @param {Row[]} rows @param {number} n
+ */
+export function mostRecent(rows, n) {
+  /** @type {Map<string, number>} */
+  const newest = new Map();
+  for (const r of rows) if (r.item !== "inbound") newest.set(r.slug, Math.max(newest.get(r.slug) ?? 0, r.lastActivityAt === null ? 0 : Date.parse(r.lastActivityAt)));
+  const order = [...newest].sort((a, b) => b[1] - a[1]).slice(0, n).map(([slug]) => slug);
+  return [...order.flatMap((slug) => rows.filter((r) => r.item !== "inbound" && r.slug === slug)), ...rows.filter((r) => r.item === "inbound")];
+}
+
 /** A displayed field on one line, whatever its source put in it. @param {string} s */
 export const clean = (s) => s.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
 
+/** The row's age where it matters, as `9d`; else null. @param {Row} r @param {number} now */
+export function ageOf(r, now) {
+  const days = r.lastActivityAt === null ? 0 : Math.floor((now - Date.parse(r.lastActivityAt)) / DAY_MS);
+  return days > 0 && (r.section === "icebox" || !CAN_GO_COLD.has(r.stage)) && r.section !== "others" ? `${days}d` : null;
+}
+
 /** The row as one line of text. @param {Row} r @param {number} now */
 export function rowText(r, now) {
-  const days = r.lastActivityAt === null ? 0 : Math.floor((now - Date.parse(r.lastActivityAt)) / DAY_MS);
-  const age = days > 0 && (r.section === "icebox" || !CAN_GO_COLD.has(r.stage)) && r.section !== "others" ? [`${days}d`] : [];
+  const age = ageOf(r, now) ?? [];
   const next = `${r.owner} → ${r.action}`;
   const fields = r.item === "inbound"
-    ? [`#${r.pr} (${r.slug}, by ${r.author ?? "a deleted account"})`, r.goal, ...age, next]
-    : [r.slug, r.goalSource === "description" ? `${r.goal} [purpose]` : r.goal, r.pr === null ? r.stage : `${r.stage} #${r.pr}`, ...age, next];
+    ? [`#${r.pr} (${r.slug}, by ${r.author ?? "a deleted account"})`, r.goal, age, next].flat()
+    : [r.slug, r.goalSource === "description" ? `${r.goal} [purpose]` : r.goal, r.pr === null ? r.stage : `${r.stage} #${r.pr}`, age, next].flat();
   return fields.map(clean).join(" · ");
 }

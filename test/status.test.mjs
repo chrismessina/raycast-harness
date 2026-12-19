@@ -84,7 +84,7 @@ test("status: flags that do not go together, or a folder that is not one, are ER
   await withConfig(async (dir) => {
     const [a] = folders(dir, "a");
     writeFileSync(join(dir, "file"), "");
-    for (const argv of [["--add", a], ["--remove", a], ["--setup"], ["--setup", "--add", a, "--ext", "x"], ["--setup", "--add", a, "--remove", a], ["--setup", "--add", join(dir, "file")], ["--setup", "--add", join(dir, "missing")]]) {
+    for (const argv of [["--add", a], ["--remove", a], ["--setup"], ["--setup", "--add", a, "--ext", "x"], ["--setup", "--add", a, "--recent", "3"], ["--recent", "0"], ["--recent", "x"], ["--recent", "3", "--ext", "x"], ["--setup", "--add", a, "--remove", a], ["--setup", "--add", join(dir, "file")], ["--setup", "--add", join(dir, "missing")]]) {
       const r = await rx(["status", ...argv, "--json"]);
       assert.equal(r.code, 2, argv.join(" "));
       assert.equal(r.json.results[0].id, "args", `${argv.join(" ")}: ${r.stdout}`);
@@ -219,5 +219,36 @@ test("status: writes nothing: every checkout's bytes and the config are unchange
     const before = bytes();
     assert.equal((await status()).code, 0);
     assert.deepEqual(bytes(), before);
+  });
+});
+
+test("status: a terminal gets the laid-out board; a pipe, --format and --json are unchanged by it", async () => {
+  await withBoard({ closed: [node(1, "fetch", { state: "MERGED", mergedAt: "2026-12-07T12:00:00Z" })] }, async ({ dir, fetch, status }) => {
+    const terminal = { columns: 100, color: false };
+    const onTty = (/** @type {string[]} */ ...argv) => rx(["status", ...argv], { cwd: dir, terminal });
+    const tty = await onTty();
+    assert.equal(tty.code, 0);
+    assert.ok(!/^PASS/m.test(tty.stdout) && !tty.stdout.includes(fetch), tty.stdout);
+    assert.match(tty.stdout, /rx post-merge 1$/m);
+    const piped = await status();
+    assert.ok(piped.stdout.includes(`rx post-merge 1 --root ${fetch}`));
+    assert.equal((await onTty("--format", "text")).stdout, piped.stdout);
+    assert.equal((await onTty("--json")).stdout, (await status("--json")).stdout);
+    writeFileSync(join(fetch, "package.json"), "{");
+    const failed = await onTty();
+    assert.equal(failed.code, 2);
+    assert.match(failed.stdout, /ERROR.*status-local/);
+  });
+});
+
+test("status --recent: the scope says what was left out, and an empty section does not claim there is nothing", async () => {
+  const open = [node(3, "fetch", { updatedAt: "2026-12-16T11:00:00Z" }), node(4, "otty", { isDraft: true, updatedAt: "2026-12-15T12:00:00Z" })];
+  await withBoard({ open, configure: false }, async ({ status }) => {
+    const r = await status("--recent=1", "--json");
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(r.json.data.rows.map((/** @type {any} */ x) => x.pr), [3]);
+    const by = byId(r.json);
+    assert.match(by["status-scope"].message, /^1 of 2 open item\(s\), the 1 most recent of 2 extension\(s\) · /);
+    assert.equal(by["status-claude"].message, "CLAUDE · none among the most recent");
   });
 });

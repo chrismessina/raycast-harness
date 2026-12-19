@@ -79,7 +79,7 @@ export function fakeExtension(dir, name, extra = {}) {
 
 /**
  * Run the CLI in-process, capturing stdout. Returns { code, stdout, stderr, json }.
- * @param {string[]} argv @param {{ cwd?: string, env?: NodeJS.ProcessEnv, stdin?: string }} [opts]
+ * @param {string[]} argv @param {{ cwd?: string, env?: NodeJS.ProcessEnv, stdin?: string, terminal?: { columns: number, color: boolean } }} [opts]
  */
 export async function rx(argv, opts = {}) {
   let stdout = "";
@@ -87,6 +87,7 @@ export async function rx(argv, opts = {}) {
   const code = await runCli(argv, {
     cwd: opts.cwd,
     env: opts.env,
+    terminal: opts.terminal,
     stdout: (s) => (stdout += s),
     stderr: (s) => (stderr += s),
     stdin: opts.stdin !== undefined ? async () => /** @type {string} */ (opts.stdin) : undefined,
