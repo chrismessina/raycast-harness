@@ -34,7 +34,7 @@ import { decidePath } from "../post-merge/decide.mjs";
 import { readPull, readRewrites } from "../post-merge/github.mjs";
 import { install } from "../post-merge/install.mjs";
 import { cleanupSubject, planPush, push, qualifyHead, resolveDestination, shownUrl } from "../post-merge/push.mjs";
-import { destinationHolds, removeRecord, writeRecord } from "../post-merge/record.mjs";
+import { destinationHolds, remotelessHolds, removeRecord, writeRecord } from "../post-merge/record.mjs";
 import { currentBranch, headCommit, localRepo, operationInProgress } from "../post-merge/sides.mjs";
 import { checkSigning } from "../post-merge/signing.mjs";
 
@@ -172,9 +172,20 @@ export async function run({ args, root, results, log }) {
         record("N/A", current, "dry run writes no record");
         return done("");
       }
-      const dest = plan.rows.length ? await resolveDestination({ top: repo.top, branch: /** @type {string} */ (data.branch) }) : null;
+      const { rows } = plan;
       /** @type {{ holds: true } | { holds: false, why: string }} */
-      const held = !dest ? { holds: true } : "problem" in dest ? { holds: false, why: `can't check the destination: ${dest.problem}` } : await destinationHolds({ top: repo.top, dest, rows: plan.rows });
+      let held = { holds: true };
+      let complete = "raycastbot rewrote nothing";
+      if (rows.length) {
+        const dest = await resolveDestination({ top: repo.top, branch: /** @type {string} */ (data.branch) });
+        if ("problem" in dest) {
+          held = (await remotelessHolds({ top: repo.top, rows })) ?? { holds: false, why: `can't check the destination: ${dest.problem}` };
+          complete = `no remote to push to, and ${data.branch} holds every rewritten file`;
+        } else {
+          held = await destinationHolds({ top: repo.top, dest, rows });
+          complete = `${shownUrl(dest.url)} ${dest.ref} holds every rewritten file`;
+        }
+      }
       if (!held.holds) {
         await removeRecord(dir, n);
         record("N/A", current, held.why);
@@ -183,7 +194,7 @@ export async function run({ args, root, results, log }) {
       const at = new Date().toISOString();
       await writeRecord(dir, { pr: n, mergeCommit: /** @type {string} */ (pull.mergeSha), outcome: "complete", at });
       data.record = { outcome: "complete", at };
-      record("PASS", current, dest && "url" in dest ? `complete: ${shownUrl(dest.url)} ${dest.ref} holds every rewritten file` : "complete: raycastbot rewrote nothing");
+      record("PASS", current, `complete: ${complete}`);
       return done("");
     };
 

@@ -56,9 +56,27 @@ export async function readRecord(root, n) {
 export async function destinationHolds({ top, dest, rows }) {
   const fetched = await git(["-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", dest.url, dest.ref], { cwd: top, allowFail: true });
   if (fetched.code !== 0) return { holds: false, why: `not complete: fetch failed: ${shownError(fetched, dest.url).split("\n")[0]}` };
+  const missing = await missingAt({ top, commit: "FETCH_HEAD", rows });
+  return missing === null ? { holds: true } : { holds: false, why: `not complete: ${shownUrl(dest.url)} ${dest.ref} does not hold the merged ${missing}` };
+}
+
+/**
+ * The same question for a repository with no remote: its own HEAD is the only destination there is.
+ * Null when there is a remote.
+ * @param {{ top: string, rows: import("./decide.mjs").PathPlan[] }} o
+ * @returns {Promise<{ holds: true } | { holds: false, why: string } | null>}
+ */
+export async function remotelessHolds({ top, rows }) {
+  if ((await git(["remote"], { cwd: top })).stdout.trim()) return null;
+  const missing = await missingAt({ top, commit: "HEAD", rows });
+  return missing === null ? { holds: true } : { holds: false, why: `not complete: HEAD does not hold the merged ${missing}` };
+}
+
+/** The first rewritten file whose blob at `commit` is not raycastbot's; null when all are. @param {{ top: string, commit: string, rows: import("./decide.mjs").PathPlan[] }} o */
+async function missingAt({ top, commit, rows }) {
   for (const r of rows) {
-    const blob = await git(["rev-parse", "--verify", "--quiet", `FETCH_HEAD:${r.repoPath}`], { cwd: top, allowFail: true });
-    if (blob.code !== 0 || blob.stdout.trim() !== r.post.blob) return { holds: false, why: `not complete: ${shownUrl(dest.url)} ${dest.ref} does not hold the merged ${r.repoPath}` };
+    const blob = await git(["rev-parse", "--verify", "--quiet", `${commit}:${r.repoPath}`], { cwd: top, allowFail: true });
+    if (blob.code !== 0 || blob.stdout.trim() !== r.post.blob) return r.repoPath;
   }
-  return { holds: true };
+  return null;
 }

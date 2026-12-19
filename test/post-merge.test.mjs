@@ -1297,6 +1297,18 @@ test("post-merge-record: no upstream, landing commands run by hand → the next 
   });
 });
 
+test("post-merge-record: a repository with no remote is its own destination; one whose remote nothing tracks is not", async () => {
+  await withFixture({ key: "registered", remote: false }, async (fx) => {
+    const r = await pm(fx, APPLY);
+    assert.equal(r.by["post-merge-push"].verdict, "N/A");
+    assert.equal(r.by["post-merge-record"].verdict, "PASS", r.stdout);
+    assert.equal(r.by["post-merge-record"].message, "complete: no remote to push to, and main holds every rewritten file");
+    assert.equal((await readRecord(fx.root, N))?.outcome, "complete");
+    await g(fx.top, ["remote", "add", "origin", join(fx.dir, "elsewhere.git")]);
+    assertNoRecord(await pm(fx, APPLY), "can't check the destination: main has no upstream branch");
+  });
+});
+
 test("post-merge-record: monorepo compares extensions/alpha/CHANGELOG.md, not the root's", async () => {
   await withFixture({ key: "registered", mono: true }, async (fx) => {
     await commit(fx.top, { "CHANGELOG.md": POST_CL, "metadata/x-1.png": POST_PNG }, "root files with the merged bytes");
