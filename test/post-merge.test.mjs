@@ -13,7 +13,7 @@ import { ensureSigningKey, signingKeyPaths } from "../src/signing-key.mjs";
 import { writePublication } from "../src/publication.mjs";
 import { _setInstallStopForTests } from "../src/post-merge/install.mjs";
 import { _setBeforeSignForTests } from "../src/post-merge/commit.mjs";
-import { unambiguousUrl } from "../src/post-merge/push.mjs";
+import { resolveDestination, unambiguousUrl } from "../src/post-merge/push.mjs";
 
 // `rx post-merge` (docs/commands.md § rx post-merge), the validate phase and --dry-run. Every run
 // uses a fake GitHub transport that throws on any request it does not expect, a fake
@@ -1163,5 +1163,65 @@ test("apply, push retry: a refused push leaves the commit; a re-run pushes it; a
     assert.equal(r.by["post-merge-push"].verdict, "WARN");
     assert.equal(r.by["post-merge-push"].message, "HEAD carries the cleanup subject but changes more than raycastbot's files; not pushed");
     assert.equal(await remoteMain(fx), remote);
+  });
+});
+
+test("post-merge-push: a re-run after the push (remote tip = the cleanup commit) is PASS already pushed", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    assert.equal((await pm(fx, APPLY)).code, 0);
+    const sha = await rev(fx, "HEAD");
+    const again = await pm(fx, APPLY);
+    assert.equal(again.by["post-merge-push"].verdict, "PASS", again.stdout);
+    assert.equal(again.by["post-merge-push"].message, `already pushed: ${fx.bare} refs/heads/main is ${sha.slice(0, 7)}`);
+    assert.equal(again.data.pushed, null);
+    assert.equal(await remoteMain(fx), sha);
+  });
+});
+
+test("resolveDestination: pushurl differs from url → the push URL", async () => {
+  await withFixture({}, async (fx) => {
+    const [a] = await threeRemotes(fx);
+    await g(fx.top, ["config", "remote.origin.pushurl", a]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "main" }), { source: "upstream", remote: "origin", url: a, ref: "refs/heads/main", base: null });
+  });
+});
+
+test("resolveDestination: two push URLs → problem", async () => {
+  await withFixture({}, async (fx) => {
+    const [a, b] = await threeRemotes(fx);
+    for (const u of [a, b]) await g(fx.top, ["config", "--add", "remote.origin.pushurl", u]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "main" }), { source: "upstream", problem: "origin pushes to 2 URLs" });
+  });
+});
+
+test("resolveDestination: no upstream, main tracks origin → landing, origin's URL and main's merge ref", async () => {
+  await withFixture({}, async (fx) => {
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "feature/x" }), { source: "landing", remote: "origin", url: fx.bare, ref: "refs/heads/main", base: "main" });
+  });
+  await withFixture({ remote: false }, async (fx) => {
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "main" }), { source: "landing", problem: "main has no upstream branch, and no other local main or master tracks a remote" });
+  });
+});
+
+test("resolveDestination: no main, master tracks origin/trunk → landing, base master, ref refs/heads/trunk", async () => {
+  await withFixture({}, async (fx) => {
+    await g(fx.top, ["push", "-q", "origin", "main:refs/heads/trunk"]);
+    await g(fx.top, ["branch", "-q", "-m", "main", "master"]);
+    await g(fx.top, ["config", "branch.master.merge", "refs/heads/trunk"]);
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "feature/x" }), { source: "landing", remote: "origin", url: fx.bare, ref: "refs/heads/trunk", base: "master" });
+  });
+});
+
+test("resolveDestination: landing remote with two push URLs → problem; the landing hint's N/A message is unchanged", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const [a, b] = await threeRemotes(fx);
+    for (const u of [a, b]) await g(fx.top, ["config", "--add", "remote.origin.pushurl", u]);
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "feature/x" }), { source: "landing", problem: "origin pushes to 2 URLs" });
+    const r = await pm(fx, APPLY);
+    assert.equal(r.by["post-merge-push"].verdict, "N/A");
+    assert.equal(r.by["post-merge-push"].message, "feature/x has no upstream branch; not pushed. To land it on origin's main (1 commit(s) ahead of local main; the push sends only those origin lacks): git push origin refs/heads/feature/x:refs/heads/main && git fetch . refs/heads/feature/x:refs/heads/main");
   });
 });

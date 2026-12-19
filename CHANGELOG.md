@@ -6,6 +6,10 @@
 
 - `rx pr verify` and `rx greptile wait` report a merged PR and name the next command, `rx post-merge <N>`.
 
+### Fixed
+
+- `rx post-merge` run again after a successful push says `already pushed`, not that the remote moved.
+
 ## 0.7.3
 
 `rx contributions --commit` checks a merge you already committed, and rx keeps `ray` out of raycast/extensions checkouts and away from the git maintenance storm.
