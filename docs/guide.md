@@ -126,6 +126,16 @@ rx changelog                       # placeholder, bullets
 
 After a merge, run `rx post-merge` first: it adopts the merge-stamped CHANGELOG and the recompressed screenshots, so the tree matches what shipped. Once the branch on GitHub holds those files it records the cleanup as complete, so `rx status` stops listing the PR; that check fetches one ref and overwrites `FETCH_HEAD`. An extension identical to its published copy has nothing to ship, so with `--published` `changelog-placeholder` and `changelog-updated` report `N/A nothing to ship: the payload is identical to the published copy`; any change brings them back, and the next entry must carry `{PR_MERGE_DATE}`. Without `--published`, `changelog-updated`, `command-renamed` and `changelog-history` report `N/A no published copy given; pass --published <dir> (rx stale prints it)`. That names the missing flag; it says nothing about whether the extension is published.
 
+### See where everything stands
+
+```sh
+rx status --setup --add ~/Developer/extensions   # once: the folders that hold your checkouts
+rx status                                        # every open item, its goal, and who has the next step
+rx status --ext <slug>                           # one extension, with where each fact came from
+```
+
+A goal is read from what you already keep: the PR title, the CHANGELOG entry still marked `{PR_MERGE_DATE}`, or the `package.json` description. Edit that to change what the board says. Anything untouched for more than 7 days moves to ICEBOX, except a merged PR still owed its cleanup and a review someone asked you for.
+
 ### See what changed against the published copy
 
 ```sh
