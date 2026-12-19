@@ -1,8 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { rx, withConfig } from "./helpers.mjs";
+import { fakeExtension, rx, withConfig } from "./helpers.mjs";
+import { commit, initRepo } from "./upstream-fixtures.mjs";
+import { setTransport } from "../src/pr/transport.mjs";
+import { _setNowForTests } from "../src/commands/status.mjs";
+import { writeRecord } from "../src/post-merge/record.mjs";
 import { fleetPath, readFleet } from "../src/status/fleet.mjs";
 
 // `rx status` (docs/commands.md § rx status), end to end through the CLI.
@@ -70,5 +74,134 @@ test("status: flags that do not go together, or a folder that is not one, are ER
       assert.equal(r.json.results[0].id, "args", `${argv.join(" ")}: ${r.stdout}`);
     }
     assert.equal(existsSync(fleetPath()), false);
+  });
+});
+
+// ---- the board ---------------------------------------------------------------------------------
+
+const NOW = Date.parse("2026-12-16T12:00:00Z");
+const SECTIONS = ["status-you", "status-claude", "status-others", "status-reviews", "status-icebox"];
+/** @param {number} number @param {string} slug @param {Record<string, any>} [o] */
+const node = (number, slug, o = {}) => ({ number, title: `PR ${number}`, url: `https://x/${number}`, state: "OPEN", isDraft: false, reviewDecision: null, updatedAt: "2026-12-15T12:00:00Z", mergedAt: null, mergeCommit: null, author: { login: "someone" }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: `extensions/${slug}/package.json` }] }, ...o });
+
+/**
+ * A configured folder holding `brew` (local work) and `fetch` (clean), and a fake GitHub.
+ * @param {{ open?: any[] | Error, closed?: any[], inbound?: any[], configure?: boolean }} o
+ * @param {(fx: { dir: string, parent: string, brew: string, fetch: string, status: (...argv: string[]) => ReturnType<typeof rx> }) => Promise<void>} fn
+ */
+async function withBoard({ open = [], closed = [], inbound = [], configure = true }, fn) {
+  await withConfig(async (tmp) => {
+    const dir = realpathSync(tmp);
+    const [parent] = folders(dir, "parent");
+    const brew = fakeExtension(parent, "brew", { description: "Homebrew\nfor Raycast" });
+    const fetch = fakeExtension(parent, "fetch");
+    for (const root of [brew, fetch]) { await initRepo(root); await commit(root, {}, "first"); }
+    writeFileSync(join(brew, "new.ts"), "x");
+    if (configure) await rx(["status", "--setup", "--add", parent]);
+    _setNowForTests(() => NOW);
+    const prev = setTransport(/** @type {any} */ ({
+      getJson: async () => ({ login: "chris" }),
+      graphql: async (/** @type {string} */ _, /** @type {any} */ { q }) => {
+        const nodes = q.includes("review-requested") ? inbound : q.includes("is:closed") ? closed : open;
+        if (nodes instanceof Error) throw nodes;
+        return { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } };
+      },
+    }));
+    try {
+      await fn({ dir, parent, brew, fetch, status: (...argv) => rx(["status", ...argv], { cwd: dir }) });
+    } finally {
+      setTransport(prev);
+      _setNowForTests(null);
+    }
+  });
+}
+/** @param {any} json */
+const byId = (json) => Object.fromEntries(json.results.map((/** @type {any} */ r) => [r.id, r]));
+
+test("status: the board, in order, with pending work never a failure", async () => {
+  const merged = { state: "MERGED", mergedAt: "2026-12-07T12:00:00Z" };
+  await withBoard({ closed: [node(1, "fetch", merged)], inbound: [node(2, "karakeep")] }, async ({ brew, fetch, status }) => {
+    const r = await status("--json");
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(r.json.results.map((/** @type {any} */ x) => [x.id, x.verdict, x.message]), [
+      ["status-scope", "PASS", "3 open item(s) across 3 extension(s) · 2 checkout(s) in 1 folder(s) · GitHub read in full"],
+      ["status-you", "N/A", "YOU · nothing waiting on you"],
+      ["status-claude", "PASS", "CLAUDE · 2"],
+      ["status-others", "N/A", "OTHERS · nothing waiting on anyone else"],
+      ["status-reviews", "PASS", "REVIEW REQUESTS · 1"],
+      ["status-icebox", "N/A", "ICEBOX · nothing has gone cold"],
+    ]);
+    assert.deepEqual(byId(r.json)["status-claude"].details.map((/** @type {any} */ d) => d.text), [
+      "brew · Homebrew for Raycast [purpose] · Working · Claude → read the goal, propose the next step",
+      `fetch · PR 1 · Merged #1 · 9d · Claude → rx post-merge 1 --root ${fetch}`,
+    ]);
+    assert.match(r.stderr, /reading local checkouts…\n.*read 2 checkout\(s\); reading GitHub…/, "never silent while it reads");
+    assert.deepEqual([r.json.data.partial, r.json.data.configured, r.json.data.rows[0].checkout, r.json.data.rows[0].goal], [false, true, brew, "Homebrew\nfor Raycast"]);
+
+    await writeRecord(fetch, { pr: 1, mergeCommit: "abc", outcome: "complete", at: "2026-12-08T00:00:00Z" });
+    assert.equal((await status("--json")).json.data.rows.some((/** @type {any} */ x) => x.pr === 1), false, "a recorded cleanup leaves the board");
+  });
+});
+
+test("status: a failed source is ERROR and every section says partial; the rest stays", async () => {
+  await withBoard({ open: new Error("HTTP 502"), inbound: [node(2, "karakeep")] }, async ({ parent, brew, status }) => {
+    const r = await status("--json");
+    assert.equal(r.code, 2);
+    const by = byId(r.json);
+    assert.deepEqual([by["status-github"].verdict, by["status-github"].message], ["ERROR", "your open PRs: HTTP 502"]);
+    assert.match(by["status-scope"].message, /^partial: 2 open item/);
+    for (const id of SECTIONS) assert.ok(by[id].message.endsWith("(partial)"), by[id].message);
+    assert.equal(by["status-claude"].message, "CLAUDE · 1 (partial)");
+    assert.equal(by["status-you"].message, "YOU · none found (partial)");
+    assert.equal(by["status-reviews"].details.length, 1);
+
+    writeFileSync(join(brew, "package.json"), "{");
+    const local = byId((await status("--json")).json);
+    assert.equal(local["status-claude"].message, "CLAUDE · none found (partial)");
+    assert.ok(local["status-local"].message.includes(join(parent, "brew", "package.json")));
+  });
+});
+
+test("status: with no folders configured it reads GitHub and says how to add one, exit 0", async () => {
+  await withBoard({ configure: false, inbound: [node(2, "karakeep")] }, async ({ status }) => {
+    const r = await status("--json");
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.data.configured, false);
+    assert.deepEqual(byId(r.json)["status-scope"].details, [{ text: "local folders not configured; add one with rx status --setup --add <dir>" }]);
+    assert.equal(r.json.data.rows.length, 1);
+  });
+});
+
+test("status: text, md and json carry one result each for a title with a pipe and a line break", async () => {
+  await withBoard({ open: [node(3, "fetch", { title: "a|b\nc" })] }, async ({ status }) => {
+    const [text, md, json] = [await status(), await status("--format", "md"), await status("--json")];
+    assert.deepEqual([text.code, md.code, json.code], [0, 0, 0]);
+    assert.match(text.stdout, /^ {7}fetch · a\|b c · Waiting on review #3 · Raycast team → review$/m);
+    assert.match(md.stdout, /a\\\|b c/);
+    assert.equal(json.json.data.rows.find((/** @type {any} */ x) => x.pr === 3).goal, "a|b\nc");
+  });
+});
+
+test("status --ext: one extension's rows with their sources, a PR of two extensions under either", async () => {
+  const both = node(4, "fetch", { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "extensions/fetch/a" }, { path: "extensions/otty/a" }] } });
+  await withBoard({ open: [both], inbound: [node(2, "karakeep")] }, async ({ brew, status }) => {
+    const r = byId((await status("--ext", "brew", "--json")).json);
+    assert.equal(r["status-claude"].details.length, 2);
+    assert.match(r["status-claude"].details[1].text, new RegExp(`^ {2}goal from description; checkout ${brew}; last activity \\d{4}-`));
+    assert.equal(r["status-reviews"].verdict, "N/A");
+    for (const slug of ["fetch", "otty"]) assert.deepEqual((await status("--ext", slug, "--json")).json.data.rows.map((/** @type {any} */ x) => x.pr), [4], slug);
+    const none = await status("--ext", "nope", "--json");
+    assert.equal(none.code, 0);
+    assert.deepEqual([byId(none.json)["status-scope"].verdict, byId(none.json)["status-scope"].message], ["WARN", "no open item and no checkout for nope"]);
+  });
+});
+
+test("status: writes nothing: every checkout's bytes and the config are unchanged", async () => {
+  await withBoard({ open: [node(3, "fetch")] }, async ({ dir, fetch, status }) => {
+    await writeRecord(fetch, { pr: 1, mergeCommit: "abc", outcome: "complete", at: "2026-12-08T00:00:00Z" });
+    const bytes = () => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name)).sort().map((f) => [f, readFileSync(f).toString("base64")]);
+    const before = bytes();
+    assert.equal((await status()).code, 0);
+    assert.deepEqual(bytes(), before);
   });
 });

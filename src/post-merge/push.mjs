@@ -181,7 +181,7 @@ export const shownUrl = (url) => url.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/
 export const shownError = (r, url) => r.stderr.trim().replaceAll(url, shownUrl(url)) || `exit ${r.code}`;
 
 /** A word for a command to copy: bare when safe, else single-quoted. @param {string} w */
-const shellWord = (w) => (/^[\w./@+:-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
+export const shellWord = (w) => (/^[\w./@+:-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
 
 /**
  * Can git not read `url` as a remote name? A `<scheme>://` URL, an scp-style `<user>@<host>:<path>`

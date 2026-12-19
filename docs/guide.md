@@ -129,7 +129,7 @@ After a merge, run `rx post-merge` first: it adopts the merge-stamped CHANGELOG 
 ### See where everything stands
 
 ```sh
-rx status --setup --add ~/Developer/extensions   # once: the folders that hold your checkouts
+rx status --setup --add ~/extensions   # once: the folders that hold your checkouts
 rx status                                        # every open item, its goal, and who has the next step
 rx status --ext <slug>                           # one extension, with where each fact came from
 ```
