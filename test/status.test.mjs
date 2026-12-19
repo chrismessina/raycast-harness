@@ -6,6 +6,7 @@ import { fakeExtension, rx, withConfig } from "./helpers.mjs";
 import { commit, initRepo } from "./upstream-fixtures.mjs";
 import { setTransport } from "../src/pr/transport.mjs";
 import { _setNowForTests } from "../src/commands/status.mjs";
+import { _setClaudeForTests } from "../src/status/recap.mjs";
 import { writeRecord } from "../src/post-merge/record.mjs";
 import { fleetPath, readFleet } from "../src/status/fleet.mjs";
 
@@ -84,7 +85,7 @@ test("status: flags that do not go together, or a folder that is not one, are ER
   await withConfig(async (dir) => {
     const [a] = folders(dir, "a");
     writeFileSync(join(dir, "file"), "");
-    for (const argv of [["--add", a], ["--remove", a], ["--setup"], ["--setup", "--add", a, "--ext", "x"], ["--setup", "--add", a, "--recent", "3"], ["--recent", "0"], ["--recent", "x"], ["--recent", "3", "--ext", "x"], ["--setup", "--add", a, "--remove", a], ["--setup", "--add", join(dir, "file")], ["--setup", "--add", join(dir, "missing")]]) {
+    for (const argv of [["--add", a], ["--remove", a], ["--setup"], ["--setup", "--add", a, "--ext", "x"], ["--setup", "--add", a, "--recent", "3"], ["--recent", "0"], ["--recent", "x"], ["--recent", "3", "--ext", "x"], ["--ai"], ["--section", "nope"], ["--setup", "--add", a, "--section", "you"], ["--setup", "--add", a, "--remove", a], ["--setup", "--add", join(dir, "file")], ["--setup", "--add", join(dir, "missing")]]) {
       const r = await rx(["status", ...argv, "--json"]);
       assert.equal(r.code, 2, argv.join(" "));
       assert.equal(r.json.results[0].id, "args", `${argv.join(" ")}: ${r.stdout}`);
@@ -202,13 +203,14 @@ test("status --ext: one extension's rows with their sources, a PR of two extensi
   const both = node(4, "fetch", { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "extensions/fetch/a" }, { path: "extensions/otty/a" }] } });
   await withBoard({ open: [both], inbound: [node(2, "karakeep")] }, async ({ brew, status }) => {
     const r = byId((await status("--ext", "brew", "--json")).json);
-    assert.equal(r["status-claude"].details.length, 2);
-    assert.match(r["status-claude"].details[1].text, new RegExp(`^ {2}goal from description; checkout ${brew}; last activity \\d{4}-`));
+    assert.deepEqual(r["status-claude"].details.map((/** @type {any} */ d) => d.text.split(": ")[0]), ["brew · Homebrew for Raycast [purpose] · Working · Claude → read the goal, propose the next step", "  For", "  Next"]);
+    assert.deepEqual(r["status-checkouts"].details.map((/** @type {any} */ d) => d.text.split(": ")[0]), ["brew", "  Left off", "  Path"]);
+    assert.equal(r["status-checkouts"].details[2].text, `  Path: ${brew}`);
     assert.equal(r["status-reviews"].verdict, "N/A");
     for (const slug of ["fetch", "otty"]) assert.deepEqual((await status("--ext", slug, "--json")).json.data.rows.map((/** @type {any} */ x) => x.pr), [4], slug);
     const none = await status("--ext", "nope", "--json");
     assert.equal(none.code, 0);
-    assert.deepEqual([byId(none.json)["status-scope"].verdict, byId(none.json)["status-scope"].message], ["WARN", "no open item and no checkout for nope"]);
+    assert.deepEqual([byId(none.json)["status-scope"].verdict, byId(none.json)["status-scope"].message], ["WARN", "no open item or checkout found for nope"]);
   });
 });
 
@@ -250,5 +252,58 @@ test("status --recent: the scope says what was left out, and an empty section do
     const by = byId(r.json);
     assert.match(by["status-scope"].message, /^1 of 2 open item\(s\), the 1 most recent of 2 extension\(s\) · /);
     assert.equal(by["status-claude"].message, "CLAUDE · none among the most recent");
+  });
+});
+
+test("status --section: only the sections asked for, as a comma list or repeated", async () => {
+  await withBoard({ open: [node(3, "fetch")], inbound: [node(2, "karakeep")] }, async ({ status }) => {
+    for (const argv of [["--section", "reviews,others"], ["--section", "reviews", "--section", "others"], ["--section=others,reviews"]]) {
+      const r = await status(...argv, "--json");
+      assert.equal(r.code, 0, r.stdout);
+      assert.deepEqual(r.json.results.map((/** @type {any} */ x) => x.id), ["status-scope", "status-others", "status-reviews"], argv.join(" "));
+      assert.deepEqual(r.json.data.rows.map((/** @type {any} */ x) => x.pr), [3, 2]);
+    }
+  });
+});
+
+test("status --ext --ai: Claude's recap comes first; a failure to get one is a WARN and the board still prints", async () => {
+  await withBoard({ open: [node(3, "fetch")] }, async ({ status }) => {
+    /** @type {string[]} */
+    const prompts = [];
+    _setClaudeForTests(async (prompt) => { prompts.push(prompt); return { ok: true, text: "We were\u001b[2J fixing fetch." }; });
+    try {
+      const r = await status("--ext", "fetch", "--ai", "--json");
+      assert.equal(r.code, 0, r.stdout);
+      const rec = byId(r.json)["status-recap"];
+      assert.deepEqual([rec.verdict, rec.message, rec.details.map((/** @type {any} */ d) => d.text)], ["PASS", "recap by Claude (haiku)", ["We were fixing fetch."]]);
+      assert.equal(r.json.data.aiRecap, "We were\u001b[2J fixing fetch.");
+      assert.match(prompts[0], /PR 3/);
+      _setClaudeForTests(async () => ({ ok: false, why: "claude is not installed" }));
+      const failed = await status("--ext", "fetch", "--ai", "--json");
+      assert.equal(failed.code, 0);
+      assert.deepEqual([byId(failed.json)["status-recap"].verdict, byId(failed.json)["status-recap"].message], ["WARN", "no recap: claude is not installed"]);
+      assert.equal(byId(failed.json)["status-others"].details.length > 0, true);
+    } finally {
+      _setClaudeForTests(null);
+    }
+  });
+});
+
+test("status --ext --section: what a filter hides is not called absent, nor what could not be read", async () => {
+  await withBoard({ open: [node(7, "otty")] }, async ({ parent, status }) => {
+    const scope = byId((await status("--ext", "otty", "--section", "you", "--json")).json)["status-scope"];
+    assert.equal(scope.verdict, "PASS", scope.message);
+    assert.equal(byId((await status("--ext", "otty", "--section", "you", "--ai", "--json")).json)["status-recap"].message, "no recap: no item found in the selected sections");
+    assert.match(scope.message, /^0 open item\(s\) in you /);
+    writeFileSync(join(parent, "fetch", "package.json"), "{");
+    const r = byId((await status("--ext", "fetch", "--json")).json);
+    assert.deepEqual([r["status-checkouts"].verdict, r["status-checkouts"].message], ["N/A", "CHECKOUTS · none found (partial)"]);
+    assert.equal(r["status-scope"].message, "partial: no open item or checkout found for fetch");
+    assert.match((await rx(["status", "--ext", "fetch"], { terminal: { columns: 100, color: false } })).stdout, /^CHECKOUTS · none found \(partial\)$/m);
+    /** @type {string[]} */
+    const prompts = [];
+    _setClaudeForTests(async (p) => { prompts.push(p); return { ok: true, text: "x" }; });
+    try { await status("--ext", "otty", "--ai"); } finally { _setClaudeForTests(null); }
+    assert.match(prompts[0], /^Could not be read, so what they would say is unknown:\n {2}cannot read .*fetch\/package\.json/m);
   });
 });

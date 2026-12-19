@@ -1,6 +1,7 @@
 // The board behind `rx status` (docs/commands.md § rx status): facts in, rows out. Pure: no I/O, and
 // no verdict of another command is re-derived here.
 
+import { stripVTControlCharacters } from "node:util";
 import { PLACEHOLDER } from "../changelog/parse.mjs";
 import { shellWord } from "../post-merge/push.mjs";
 import { isWorking } from "./local.mjs";
@@ -11,7 +12,7 @@ import { isWorking } from "./local.mjs";
 /**
  * @typedef {{
  *   slug: string, slugs: string[], goal: string, goalSource: "pr-title" | "changelog" | "description" | "missing",
- *   item: "inbound" | "authored" | "local", stage: string, pr: number | null, url: string | null, author: string | null,
+ *   item: "inbound" | "authored" | "local", stage: string, pr: number | null, url: string | null, author: string | null, summary: string | null,
  *   owner: "you" | "Claude" | "Raycast team", action: string, checkout: string | null, checkouts: string[],
  *   lastActivityAt: string | null, section: Section,
  * }} Row
@@ -55,7 +56,7 @@ function isSettled(p, authored, checkouts) {
 }
 
 /** @param {Pr} p */
-const prFields = (p) => ({ slug: p.slugs.join("+") || "(none)", slugs: p.slugs, goal: p.title, goalSource: /** @type {const} */ ("pr-title"), pr: p.number, url: p.url, author: p.author });
+const prFields = (p) => ({ slug: p.slugs.join("+") || "(none)", slugs: p.slugs, goal: p.title, goalSource: /** @type {const} */ ("pr-title"), pr: p.number, url: p.url, author: p.author, summary: p.summary ?? null });
 
 /** @param {Pr} p @param {Checkout[]} checkouts @returns {Row} */
 function authoredRow(p, checkouts) {
@@ -86,12 +87,12 @@ const inboundRow = (p) => ({ ...prFields(p), item: "inbound", stage: "Review req
 /** @param {Checkout} c @param {Checkout[]} checkouts @returns {Row} */
 function localRow(c, checkouts) {
   const [goal, goalSource] = /** @type {[string, Row["goalSource"]]} */ (
-    c.changelogTop?.date === PLACEHOLDER && c.changelogTop.title ? [c.changelogTop.title, "changelog"] : c.description ? [c.description, "description"] : ["goal missing", "missing"]
+    c.changelogTop?.date === PLACEHOLDER && c.changelogTop.title ? [c.changelogTop.title, "changelog"] : c.description ? [c.description, "description"] : [c.changelogUnread ? "goal unknown: CHANGELOG.md could not be read" : "goal missing", "missing"]
   );
   const owner = goalSource === "missing" ? "you" : "Claude";
-  const step = goalSource === "missing" ? "name the change in CHANGELOG.md" : `read the goal${c.handoff ? " and HANDOFF.md" : ""}, propose the next step`;
+  const step = goalSource === "missing" ? (c.changelogUnread ? "fix CHANGELOG.md so it can be read" : "name the change in CHANGELOG.md") : `read the goal${c.handoff ? " and HANDOFF.md" : ""}, propose the next step`;
   const where = checkouts.some((o) => o !== c && o.slug === c.slug) ? ` (in ${c.path})` : "";
-  return { slug: c.slug, slugs: [c.slug], goal, goalSource, item: "local", stage: "Working", pr: null, url: null, author: null, owner, action: step + where, checkout: c.path, checkouts: [c.path], lastActivityAt: c.lastActivityAt, section: SECTION_OF[owner] };
+  return { slug: c.slug, slugs: [c.slug], goal, goalSource, item: "local", stage: "Working", pr: null, url: null, author: null, summary: null, owner, action: step + where, checkout: c.path, checkouts: [c.path], lastActivityAt: c.lastActivityAt, section: SECTION_OF[owner] };
 }
 
 /**
@@ -108,8 +109,8 @@ export function mostRecent(rows, n) {
   return [...order.flatMap((slug) => rows.filter((r) => r.item !== "inbound" && r.slug === slug)), ...rows.filter((r) => r.item === "inbound")];
 }
 
-/** A displayed field on one line, whatever its source put in it. @param {string} s */
-export const clean = (s) => s.replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+/** A displayed field on one line, whatever its source put in it; a terminal escape goes whole. @param {string} s */
+export const clean = (s) => stripVTControlCharacters(s).replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
 
 /** The row's age where it matters, as `9d`; else null. @param {Row} r @param {number} now */
 export function ageOf(r, now) {

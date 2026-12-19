@@ -1,17 +1,19 @@
 // How `rx status` looks on a terminal (docs/commands.md § rx status, "On a terminal"): the same rows
 // as the verdict lines, in columns, wrapped to the window. Pure: text in, text out.
 
-import { basename } from "node:path";
 import { styleText } from "node:util";
 import { shellWord } from "../post-merge/push.mjs";
 import { ageOf, clean } from "./board.mjs";
 
 /** @typedef {import("./board.mjs").Row} Row */
+/** @typedef {import("./recap.mjs").RecapLine} RecapLine */
 /** @typedef {Parameters<typeof styleText>[0]} Style */
 /** @typedef {{ text: string, style?: Style }} Span */
 
 /** Below this much room for the goal and the next step, they go under the row instead of beside it. */
 const MIN_TEXT = 72;
+/** The width of an `--ext` label, with its gap. */
+const LABEL = 11;
 /** @type {Record<string, Style>} */
 const STAGE_STYLE = { "Review requested": "red", "Changes requested": "red", Closed: "red", Draft: "gray", Working: "green", Merged: "magenta", "Waiting on review": "blue" };
 
@@ -55,14 +57,17 @@ export function wrap(spans, width) {
 export const tilde = (s, home) => [" ", "("].reduce((t, c) => t.replaceAll(`${c}${home}/`, `${c}~/`), ` ${s}`).slice(1);
 
 /**
- * How each checkout in `rows` is named: its folder, or its path when another one shown has a folder
- * of the same name.
- * @param {Row[]} rows @param {string} home @returns {Map<string, string>} by path
+ * Each checkout's name: its folder, after as many parent folders as tell it apart from the others.
+ * @param {string[]} paths @returns {Map<string, string>} by path
  */
-export function folderNames(rows, home) {
-  const paths = [...new Set(rows.flatMap((r) => r.checkouts))];
-  const names = paths.map((p) => basename(p));
-  return new Map(paths.map((p, i) => [p, names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : tilde(p, home)]));
+export function folderNames(paths) {
+  const all = [...new Set(paths)].map((p) => ({ p, parts: p.split("/").filter(Boolean) }));
+  const last = (/** @type {string[]} */ parts, /** @type {number} */ n) => parts.slice(-n).join("/");
+  return new Map(all.map(({ p, parts }) => {
+    let n = 1;
+    while (n < parts.length && all.some((o) => o.p !== p && last(o.parts, n) === last(parts, n))) n++;
+    return [p, last(parts, n)];
+  }));
 }
 
 /**
@@ -86,17 +91,16 @@ export function shortAction(r, names) {
   return r.action.slice(0, r.action.length - tail.length) + (obvious ? "" : ` (in ${name})`);
 }
 
-/** The next step whole, to copy: `~` stands for home only where the shell expands it, so never in a quoted path. @param {Row} r @param {string} home */
-export const fullAction = (r, home) => (r.checkout !== null && r.action.endsWith(` ${shellWord(r.checkout)}`) && shellWord(r.checkout) !== r.checkout ? r.action : tilde(r.action, home));
 
 /**
  * @typedef {{ message: string, details: { text: string }[] }} Said
  * @param {{
  *   scope: Said & { verdict: string }, errors: (Said & { id: string })[], sections: { name: string, empty: string, rows: Row[] }[],
- *   now: number, home: string, columns: number, color: boolean, source: ((r: Row) => string) | null,
- * }} o `source`: set for one extension, whose rows then show their whole command and where their facts came from
+ *   now: number, home: string, columns: number, color: boolean, recap: ((r: Row) => RecapLine[]) | null,
+ *   aiRecap: { text: string, by: string } | { why: string } | null, checkouts: { name: string, lines: RecapLine[] }[] | null,
+ * }} o `recap` and `checkouts`: set for one extension, whose rows and checkouts then print as labeled lines
  */
-export function renderBoard({ scope, errors, sections, now, home, columns, color, source }) {
+export function renderBoard({ scope, errors, sections, now, home, columns, color, recap, aiRecap, checkouts }) {
   const paint = (/** @type {Style | undefined} */ style, /** @type {string} */ s) => (color && style && s ? styleText(style, s, { validateStream: false }) : s);
   const line = (/** @type {Span[]} */ spans) => spans.map((s) => paint(s.style, s.text)).join(" ");
   /** @type {string[]} */
@@ -110,7 +114,17 @@ export function renderBoard({ scope, errors, sections, now, home, columns, color
   };
 
   const all = sections.flatMap((s) => s.rows);
-  const names = folderNames(all, home);
+  const names = folderNames(all.flatMap((r) => r.checkouts));
+  const labeled = (/** @type {RecapLine[]} */ lines) => {
+    for (const l of lines) {
+      const label = paint("dim", l.label.padEnd(LABEL));
+      // A path, URL or command stays whole on its own line, so that it can be copied; the terminal folds it if it must.
+      if (l.whole) { out.push(`    ${label}${shown(l)}`); continue; }
+      wrap([{ text: clean(tilde(l.text, home)), style: l.label === "Next" ? "cyan" : undefined }], Math.max(1, columns - 4 - LABEL)).forEach((w, i) => out.push(`    ${i ? " ".repeat(LABEL) : label}${line(w)}`));
+    }
+  };
+  /** A whole line as shown: home as `~` only where nothing else could change. @param {RecapLine} l */
+  const shown = (l) => clean(l.label === "Path" && l.text.startsWith(`${home}/`) ? `~${l.text.slice(home.length)}` : l.label === "Run" && !/['"$\\]/.test(l.text) ? tilde(l.text, home) : l.text);
   const slugWidth = Math.min(26, Math.max(0, ...all.map((r) => textWidth(clean(r.slug)))));
   const stageOf = (/** @type {Row} */ r) => (r.pr === null ? r.stage : `${r.stage} #${r.pr}`);
   const stageWidth = Math.max(0, ...all.map((r) => stageOf(r).length));
@@ -130,14 +144,16 @@ export function renderBoard({ scope, errors, sections, now, home, columns, color
     // The heading already says whose step it is, except where a section mixes owners.
     const arrow = cold || r.section === "others" ? `${r.owner} →` : "→";
     /** @type {Span} */
-    const next = { text: `${arrow} ${clean(source ? fullAction(r, home) : shortAction(r, names))}`, style: cold ? "gray" : "cyan" };
-    if (source || room < MIN_TEXT) {
+    const next = { text: `${arrow} ${clean(shortAction(r, names))}`, style: cold ? "gray" : "cyan" };
+    if (recap) {
+      block([slug, stage, { text: age, style: "dim" }], 2);
+      labeled(recap(r));
+      return;
+    }
+    if (room < MIN_TEXT) {
       block([slug, stage, { text: age, style: "dim" }], 2);
       block([goal], 4);
-      // Whole, so that it can be copied; the terminal folds it if it has to.
-      if (source) out.push(`    ${line([next])}`);
-      else block([next], 4);
-      if (source) block([{ text: tilde(clean(source(r)).trim(), home), style: "dim" }], 4);
+      block([next], 4);
       return;
     }
     const nextWidth = Math.floor((room - 2) * 0.42);
@@ -157,6 +173,22 @@ export function renderBoard({ scope, errors, sections, now, home, columns, color
   };
 
   says(scope.verdict === "PASS" ? [] : [{ text: scope.verdict, style: ["bold", "red"] }], scope, "dim");
+  if (aiRecap && "text" in aiRecap) {
+    out.push("");
+    block([{ text: `Recap by ${aiRecap.by}`, style: "bold" }]);
+    for (const p of aiRecap.text.split(/\n+/)) block([{ text: clean(p) }], 2);
+  } else if (aiRecap) block([{ text: "Recap ·", style: "bold" }, { text: clean(aiRecap.why), style: "dim" }]);
+  if (checkouts && !checkouts.length) {
+    out.push("");
+    block([{ text: "CHECKOUTS", style: "bold" }, { text: "·", style: "dim" }, { text: `none found${errors.length ? " (partial)" : ""}`, style: "dim" }]);
+  } else if (checkouts) {
+    out.push("");
+    block([{ text: "CHECKOUTS", style: ["bold", "underline"] }, { text: "·", style: "dim" }, { text: String(checkouts.length), style: "bold" }]);
+    for (const { name, lines } of checkouts) {
+      block([{ text: clean(name), style: "bold" }], 2);
+      labeled(lines);
+    }
+  }
   for (const { name, empty, rows } of sections) {
     out.push("");
     if (!rows.length) { block([{ text: name, style: "bold" }, { text: "·" , style: "dim" }, { text: empty, style: "dim" }]); continue; }
@@ -165,7 +197,7 @@ export function renderBoard({ scope, errors, sections, now, home, columns, color
   }
   if (errors.length) out.push("");
   for (const e of errors) says([{ text: "ERROR", style: ["bold", "red"] }, { text: e.id, style: "red" }], { ...e, message: tilde(e.message, home) }, undefined);
-  if (!source && all.some((r) => r.checkouts.length)) {
+  if (!recap && all.some((r) => r.checkouts.length)) {
     out.push("");
     block([{ text: "Full paths and commands for one extension: rx status --ext <slug>", style: "dim" }]);
   }

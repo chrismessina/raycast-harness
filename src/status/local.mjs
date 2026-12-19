@@ -13,9 +13,13 @@ import { realOr } from "./fleet.mjs";
 
 /**
  * @typedef {{
- *   slug: string, path: string, description: string | null, changelogTop: { title: string, date: string | null } | null,
- *   handoff: boolean, dirty: boolean, ahead: boolean, lastActivityAt: string | null, activityUnread: boolean, publicationPr: number | null, records: Set<number>,
+ *   slug: string, path: string, description: string | null, changelogTop: { title: string, date: string | null, bullets: string[] } | null, changelogUnread: boolean,
+ *   handoff: boolean, handoffLine: string | null, branch: string | null, lastCommit: { subject: string, at: string } | null, changed: number | null, dirty: boolean, ahead: boolean, lastActivityAt: string | null, activityUnread: boolean, publicationPr: number | null, records: Set<number>,
  * }} Checkout
+ *   `handoffLine`: HANDOFF.md's first line, its heading marks dropped. `branch` is null when detached or
+ *   outside git. `changed`: how many entries `git status` lists for the
+ *   extension's directory; null when it was not read. `changelogUnread`: it has a CHANGELOG.md that could
+ *   not be read.
  *   `activityUnread`: git refused, or there is no git, so when it was last worked on is unknown.
  */
 
@@ -85,7 +89,7 @@ export async function discover({ parents, cwd }) {
 /** @param {string} path @param {any} pkg @param {string[]} errors @returns {Promise<Checkout>} */
 async function readCheckout(path, pkg, errors) {
   /** @type {Checkout} */
-  const c = { slug: pkg.name, path, description: typeof pkg.description === "string" && pkg.description.trim() ? pkg.description : null, changelogTop: null, handoff: false, dirty: false, ahead: false, lastActivityAt: null, activityUnread: false, publicationPr: null, records: new Set() };
+  const c = { slug: pkg.name, path, description: typeof pkg.description === "string" && pkg.description.trim() ? pkg.description : null, changelogTop: null, changelogUnread: false, handoff: false, handoffLine: null, branch: null, lastCommit: null, changed: null, dirty: false, ahead: false, lastActivityAt: null, activityUnread: false, publicationPr: null, records: new Set() };
   /** One fact's failure is reported and leaves the others. @param {() => void | Promise<void>} read */
   const attempt = async (read) => {
     try {
@@ -96,13 +100,16 @@ async function readCheckout(path, pkg, errors) {
       return false;
     }
   };
-  await attempt(() => {
+  c.changelogUnread = !(await attempt(() => {
     const file = join(path, "CHANGELOG.md");
     const top = parseChangelog(ifPresent(() => readFileSync(file, "utf8")) ?? "").entries[0];
-    if (top) c.changelogTop = { title: top.title, date: top.date };
-  });
+    if (top) c.changelogTop = { title: top.title, date: top.date, bullets: top.bullets.map((b) => b.replace(/^\s*[-*]\s+/, "").trim()) };
+  }));
   await attempt(() => {
     c.handoff = lstatSync(join(path, "HANDOFF.md"), { throwIfNoEntry: false }) !== undefined;
+    if (!c.handoff) return;
+    const first = (ifPresent(() => readFileSync(join(path, "HANDOFF.md"), "utf8")) ?? "").split("\n").map((l) => l.replace(/^\s*#+\s*/, "").trim()).find(Boolean);
+    c.handoffLine = first ?? null;
   });
   const inside = await git(["rev-parse", "--is-inside-work-tree"], path);
   if (inside.code !== 0) {
@@ -113,10 +120,14 @@ async function readCheckout(path, pkg, errors) {
   }
   c.activityUnread = !(await attempt(async () => {
     const [head, ...fields] = (await read(["status", "--porcelain", "--branch", "-z", "--untracked-files=all", "--", "."], path)).split("\0").filter(Boolean);
-    const changed = porcelainPaths(fields);
-    c.dirty = changed.length > 0;
+    const { paths: changed, entries } = porcelainPaths(fields);
+    c.changed = entries;
+    c.dirty = entries > 0;
+    c.branch = branchOf(head);
     c.ahead = (await hasUpstream(head, path)) && Number(await read(["rev-list", "--count", "@{upstream}..HEAD", "--", "."], path)) > 0;
-    const committed = head.startsWith("## No commits yet on ") ? 0 : Number(await read(["-c", "log.showSignature=false", "log", "-1", "--format=%ct", "--", "."], path)) * 1000;
+    const [time, subject] = head.startsWith("## No commits yet on ") ? [] : (await read(["-c", "log.showSignature=false", "log", "-1", "--format=%ct%x00%s", "--", "."], path)).replace(/\n$/, "").split("\0");
+    const committed = time ? Number(time) * 1000 : 0;
+    if (committed) c.lastCommit = { subject: subject ?? "", at: new Date(committed).toISOString() };
     const top = await topLevel(path);
     const newest = Math.max(committed, ...changed.map((p) => changedAt(top, p)));
     if (newest) c.lastActivityAt = new Date(newest).toISOString();
@@ -166,15 +177,23 @@ function changedAt(top, path) {
   }
 }
 
-/** The repository-relative paths in `git status --porcelain -z` fields; a rename gives its new and its old name. @param {string[]} fields */
+/** The repository-relative paths in `git status --porcelain -z` fields (a rename gives its new and its old name), and how many entries there are. @param {string[]} fields */
 function porcelainPaths(fields) {
   /** @type {string[]} */
   const paths = [];
-  for (let i = 0; i < fields.length; i++) {
+  let entries = 0;
+  for (let i = 0; i < fields.length; i++, entries++) {
     paths.push(fields[i].slice(3));
     if (/[RC]/.test(fields[i].slice(0, 2))) paths.push(fields[++i]);
   }
-  return paths;
+  return { paths, entries };
+}
+
+/** The branch a `## …` status line names; null when detached. @param {string} head */
+function branchOf(head) {
+  const line = head.slice(3);
+  if (line.startsWith("HEAD (no branch)")) return null;
+  return line.startsWith("No commits yet on ") ? line.slice("No commits yet on ".length) : line.split("...")[0];
 }
 
 /** @param {unknown} e */

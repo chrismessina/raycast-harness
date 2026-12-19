@@ -132,7 +132,9 @@ After a merge, run `rx post-merge` first: it adopts the merge-stamped CHANGELOG 
 rx status --setup --add ~/extensions   # once: the folders that hold your checkouts
 rx status                                        # every open item, its goal, and who has the next step
 rx status --recent 10                            # the 10 extensions touched last, plus review requests
-rx status --ext <slug>                           # one extension, with its full commands and where each fact came from
+rx status --section you,reviews                  # only some sections: you, claude, others, reviews, icebox
+rx status --ext <slug>                           # one extension: where each item was left off and what comes next
+rx status --ext <slug> --ai                      # the same, also written up by Claude in two or three sentences
 ```
 
 A goal is read from what you already keep: the PR title, the CHANGELOG entry still marked `{PR_MERGE_DATE}`, or the `package.json` description. Edit that to change what the board says. Local work, drafts, PRs with changes requested and closed PRs move to ICEBOX after more than 7 days untouched. Everything else stays where it is, and so does anything whose last activity cannot be read.

@@ -7,12 +7,12 @@ import { transport } from "../pr/transport.mjs";
 /**
  * @typedef {{
  *   number: number, title: string, url: string, author: string | null, state: "OPEN" | "CLOSED" | "MERGED", isDraft: boolean,
- *   reviewDecision: string | null, updatedAt: string, mergedAt: string | null, closedAt: string | null, mergeCommit: string | null, slugs: string[],
- * }} Pr  `slugs`: the extensions whose files it changes, sorted
+ *   reviewDecision: string | null, updatedAt: string, mergedAt: string | null, closedAt: string | null, mergeCommit: string | null, summary: string | null, slugs: string[],
+ * }} Pr  `slugs`: the extensions whose files it changes, sorted; `summary`: its description's first paragraph
  */
 
 const CLOSED_WINDOW_MS = 30 * 86_400_000;
-const FIELDS = "number title url state isDraft reviewDecision updatedAt mergedAt closedAt mergeCommit{oid} author{login} files(first:100){pageInfo{hasNextPage} nodes{path}}";
+const FIELDS = "number title body url state isDraft reviewDecision updatedAt mergedAt closedAt mergeCommit{oid} author{login} files(first:100){pageInfo{hasNextPage} nodes{path}}";
 const SEARCH = `query($q:String!,$after:String){search(type:ISSUE,first:50,query:$q,after:$after){pageInfo{hasNextPage endCursor} nodes{... on PullRequest{${FIELDS}}}}}`;
 const PULL = `query($n:Int!){repository(owner:"raycast",name:"extensions"){pullRequest(number:$n){${FIELDS}}}}`;
 
@@ -93,5 +93,32 @@ async function toPr(node) {
     : (node.files?.nodes ?? []).map((/** @type {{ path: string }} */ f) => f.path);
   const slugs = [...new Set(paths.flatMap((p) => /^extensions\/([^/]+)\//.exec(p)?.[1] ?? []))].sort();
   const { number, title, url, state, isDraft, reviewDecision, updatedAt, mergedAt, closedAt } = node;
-  return { number, title, url, author: node.author?.login ?? null, state, isDraft, reviewDecision, updatedAt, mergedAt, closedAt, mergeCommit: node.mergeCommit?.oid ?? null, slugs };
+  return { number, title, url, author: node.author?.login ?? null, state, isDraft, reviewDecision, updatedAt, mergedAt, closedAt, mergeCommit: node.mergeCommit?.oid ?? null, summary: summarize(node.body), slugs };
+}
+
+/** Markdown as one line of plain text: links keep their words; bold, underline and code marks go. @param {string} s */
+export const plain = (s) => s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim();
+/** `s` at most `n` characters, with `…` when cut. @param {string} s @param {number} n */
+export const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** A list item's marker. */
+const ITEM = /^\s*([-*+]|\d+[.)]) +/;
+
+/**
+ * What a PR's description says first, as plain text, at most 280 characters: its first paragraph or
+ * list item, from the Description section when there is one. Null when only the template is there:
+ * comments, headings, images and checklists say nothing.
+ * @param {unknown} body
+ */
+export function summarize(body) {
+  if (typeof body !== "string") return null;
+  const text = body.replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").replace(/!\[[^\]]*\](\([^)]*\)|\[[^\]]*\])?/g, "");
+  const section = /^##? +Description\b.*\n([\s\S]*?)(?=^##? |(?![\s\S]))/im.exec(text)?.[1] ?? text;
+  for (const block of section.split(/\n\s*\n/)) {
+    const lines = block.split("\n").filter((l) => l.trim() && !/^\s*(#|[-*+] \[[ xX]\]|\[[^\]]+\]: )/.test(l));
+    const next = ITEM.test(lines[0] ?? "") ? lines.findIndex((l, i) => i > 0 && ITEM.test(l)) : -1;
+    const prose = plain((next < 0 ? lines : lines.slice(0, next)).join(" ").replace(ITEM, ""));
+    if (prose) return cut(prose, 280);
+  }
+  return null;
 }

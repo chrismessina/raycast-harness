@@ -86,7 +86,7 @@ test("discover: no upstream → not ahead; a {PR_MERGE_DATE} top entry is Workin
     const [c] = (await discover({ parents: [parent], cwd: dir })).checkouts;
     assert.equal(c.ahead, false);
     assert.equal(c.dirty, false);
-    assert.deepEqual(c.changelogTop, { title: "Faster search", date: "{PR_MERGE_DATE}" });
+    assert.deepEqual(c.changelogTop, { title: "Faster search", date: "{PR_MERGE_DATE}", bullets: ["x"] });
     assert.equal(isWorking(c), true);
   });
 });
@@ -246,5 +246,34 @@ test("discover: leaves .git byte-identical", async () => {
     const before = bytes(join(a, ".git"));
     await discover({ parents: [parent], cwd: dir });
     assert.deepEqual(bytes(join(a, ".git")), before);
+  });
+});
+
+test("discover: the branch, the last commit, how many files changed, the HANDOFF heading and the unreleased entry's bullets", async () => {
+  await inParent(async (dir, parent) => {
+    const a = await repo(parent, "raycast-alpha", { name: "alpha" });
+    await g(a, ["checkout", "-q", "-b", "feature/subtitles"]);
+    write(a, { "CHANGELOG.md": "# Changelog\n\n## [Subtitles] - {PR_MERGE_DATE}\n\n- Save subtitles\n- A sidebar\n", "HANDOFF.md": "\n# Handoff: subtitles\n\nmore\n", "b.ts": "x" });
+    const [c] = (await discover({ parents: [parent], cwd: dir })).checkouts;
+    assert.equal(c.branch, "feature/subtitles");
+    assert.equal(c.lastCommit?.subject, "first");
+    assert.match(String(c.lastCommit?.at), /^\d{4}-\d\d-\d\dT/);
+    assert.equal(c.changed, 3);
+    assert.equal(c.handoffLine, "Handoff: subtitles");
+    assert.deepEqual(c.changelogTop?.bullets, ["Save subtitles", "A sidebar"]);
+    await g(a, ["checkout", "-q", "--detach"]);
+    assert.equal((await discover({ parents: [parent], cwd: dir })).checkouts[0].branch, null);
+    rmSync(join(a, ".git"), { recursive: true });
+    assert.equal((await discover({ parents: [parent], cwd: dir })).checkouts[0].changed, null, "not read is not none");
+  });
+});
+
+test("discover: a CHANGELOG.md that cannot be read is an error and is marked, not taken for an empty one", async () => {
+  await inParent(async (dir, parent) => {
+    const a = await repo(parent, "alpha");
+    rmSync(join(a, "CHANGELOG.md"));
+    mkdirSync(join(a, "CHANGELOG.md"));
+    const r = await discover({ parents: [parent], cwd: dir });
+    assert.deepEqual([r.errors.length, r.checkouts[0].changelogUnread, r.checkouts[0].changelogTop], [1, true, null]);
   });
 });
