@@ -13,7 +13,7 @@
 //             (`~` = home), to a protected path by the same checkProtectedPath the Write rule uses
 //             (src/audit/protected-paths.mjs: a repository's rx state, a worktree's or separate
 //             git dir's rx state, the whole $XDG_CONFIG_HOME/raycast-harness/ directory). Words are
-//             split the way a POSIX shell splits them (shellWords: quotes and backslash escapes
+//             split the way bash splits them (shellWords: quotes, `$'…'` and backslash escapes
 //             keep a space inside its word; unquoted whitespace and `; & | < > ( )` separate),
 //             then unquoted (case kept), and the part after a word's first `=` (`--out=<path>`) is
 //             checked too.
@@ -31,17 +31,21 @@
 //             around the words, no `npx`, no wrappers, no variables, no newline. The publish is
 //             then checked against the extension that resolves from the `cd` directory (resolved
 //             against the hook payload's cwd) or from the cwd itself.
-//   unknown   its text mentions the word `publish` (as a whole word, after quotes and backslashes
-//             are stripped and backslash-newline continuations joined) but it is not one of those
+//   unknown   it mentions the word `publish` as a word of its own, in any quoting, escaping or brace
+//             expansion and inside any nested shell or substitution (spellsWord,
+//             src/audit/shell-words.mjs), but it is not one of those
 //             shapes: blocked with the instruction to write the publish as a plain command. This
 //             is deliberately broad: `npm run "publish"`, `FOO=1 npm run publish`,
 //             `npx ray publish`, `npm run publish; npm test`, `git commit -m "ray publish"` and
 //             `echo publish` all block. The cost is one retry with a reworded or split command;
 //             the gain is that there is no shell grammar to argue with. Words that merely contain
-//             `publish` (`--published`, `publishRange`, `publication`, `publishing`) are not
+//             `publish` (`--published`, `publishRange`, `publication`, `publishing`,
+//             `publish-docs`) and path segments (`dist/commands/publish/index.js`) are not
 //             mentions, so the plugin's own `rx preflight --published` and
-//             `rx publication record` calls pass.
-//   other     anything else: allowed without reading any state.
+//             `rx publication record` calls, and probes of the CLI's publish bundle, pass.
+//   other     anything else: allowed without reading any state. This includes the one other
+//             command whose own subcommand is `publish`, GitHub's `gh pr-artifact publish <PR URL>`
+//             over literal arguments (ARTIFACT_SHAPE), which posts to a PR's Artifacts tab.
 //
 // Out of the threat model, and documented as such in docs/commands.md §4.9: a command that builds
 // the word `publish` or `ready` at run time (`"$(printf pub)lish"`, `$X`, `eval` over a file). The
@@ -56,6 +60,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { checkProtectedPath, pathMemo } from "./protected-paths.mjs";
+import { decodeAnsiC, shellWords, spellsWord } from "./shell-words.mjs";
 
 /** A literal word: no quotes, no `$`, no backtick, no tilde, no glob character, no whitespace, no `=`. */
 const WORD = String.raw`[A-Za-z0-9_./+:,@-]+`;
@@ -76,6 +81,22 @@ const DIR = String.raw`(?:${DIR_BARE}|"${DIR_QUOTED_BODY}"|'${DIR_QUOTED_BODY}')
 /** One output redirection with a literal target (a tilde target is refused: `~user` again). */
 const REDIR = String.raw`(?:[ \t]*(?:[12]?>>?|&>)[ \t]*(?:${WORD}|&[12]))`;
 const SHAPE = new RegExp(String.raw`^[ \t]*(?:cd[ \t]+(${DIR})[ \t]*&&[ \t]*)?(npm[ \t]+run[ \t]+publish|ray[ \t]+publish)${REDIR}*[ \t]*$`);
+/**
+ * GitHub's PR artifacts (`gh pr-artifact publish <PR URL> …`, the github/gh-pr-artifact extension)
+ * post a report to a pull request's Artifacts tab and never touch the Store, so this whole-command
+ * shape is not a publish. Its arguments are literal words the shell neither expands nor runs: bare
+ * words of URL and path characters (letters, digits and `_ . / + : , @ % - =`; no `~`, which
+ * expands), optionally followed by single-quoted text and more such characters. Every word starts
+ * with one of those characters other than `=`, never with a quote: these filename expansions (`~`,
+ * zsh's `=cmd`) occur only at the start of a word, and empty quotes in front (`''=printf`) do not stop zsh, so a plain
+ * first character removes the whole class (Codex r12, r13). A quoted value is attached to its flag
+ * (`--name='UI walkthrough'`). Words are separated by at least one blank, with line continuations allowed around it
+ * as in GitHub's docs (a continuation alone joins two words rather than separating them). Then
+ * plain output redirections. Anything else on the line keeps the command a mention.
+ */
+const ARTIFACT_ARG = String.raw`[A-Za-z0-9_./+:,@%-](?:[A-Za-z0-9_./+:,@=%-]|'[^'\n]*')*`;
+const ARTIFACT_SEP = String.raw`(?:[ \t]|\\\n)*[ \t](?:[ \t]|\\\n)*`;
+const ARTIFACT_SHAPE = new RegExp(String.raw`^[ \t]*(?:cd[ \t]+${DIR}[ \t]*&&[ \t]*)?gh[ \t]+pr-artifact[ \t]+publish(?:${ARTIFACT_SEP}${ARTIFACT_ARG})*${REDIR}*[ \t]*$`);
 
 // `ready_for_review` counts only when something is assigned to it (`-f ready_for_review=true`): the
 // ship skill's attribution query READS timeline events of that name, and a read is not a mention.
@@ -84,7 +105,6 @@ const SHAPE = new RegExp(String.raw`^[ \t]*(?:cd[ \t]+(${DIR})[ \t]*&&[ \t]*)?(n
 // whose value might be the word `ready` reads as ready (fail closed). The first word after `pr` that
 // is not a flag and not such a value must be `ready` itself, so `gh pr list --label ready` is not one.
 const READY_MENTIONS = [/\bpr(?:[ \t]+-\S+(?:[ \t]+[^\s-]\S*)?)*[ \t]+ready(?![\w-])/,/\bdraft[ \t]*=[ \t]*false\b/, /ready_for_review[ \t]*=/, /markpullrequestreadyforreview/];
-const PUBLISH_MENTION = /\bpublish\b/;
 /**
  * `pull-contributions` as a whole word, read like `publish`: on the quote-stripped text, and any
  * mention that is not an exact shape below blocks. Recognizing runners instead kept missing
@@ -107,7 +127,7 @@ const STATE_MENTIONS = [/\.git\/rx(?![a-z0-9_.-])/, /raycast-harness\/attest\.ke
  * @param {string} command
  */
 export function normalize(command) {
-  return command.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "").toLowerCase();
+  return decodeAnsiC(command).replace(/\\\r?\n/g, "").replace(/["'\\]/g, "").toLowerCase();
 }
 
 /** Does the command's text mention marking a PR ready, in any quoting? @param {string} command */
@@ -134,70 +154,6 @@ function collapseSeparators(text) {
 export function mentionsState(command) {
   const text = collapseSeparators(normalize(command));
   return STATE_MENTIONS.some((re) => re.test(text));
-}
-
-/** Characters a backslash escapes inside double quotes (POSIX); before any other, it is literal. */
-const DQ_ESCAPES = new Set(['"', "\\", "$", "`"]);
-
-/** Unquoted characters that end a word: whitespace and the operators `; & | < > ( )`. */
-const WORD_BREAK = /[\s;&|<>()]/;
-
-/**
- * Split a command into words the way a POSIX shell does before it removes quotes, then remove
- * them: single quotes are literal; inside double quotes a backslash escapes only `" \\ $` and a
- * backtick (and a newline, which it removes); outside quotes a backslash escapes the next
- * character, a space included (a backslash-newline is a continuation). Unquoted whitespace and
- * `; & | < > ( )` separate words. No expansion is performed: `$VAR` stays as written.
- * @param {string} command
- * @returns {string[]}
- */
-export function shellWords(command) {
-  /** @type {string[]} */
-  const words = [];
-  let word = "";
-  let inWord = false;
-  const end = () => {
-    if (inWord) words.push(word);
-    word = "";
-    inWord = false;
-  };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (c === "'") {
-      inWord = true;
-      const close = command.indexOf("'", i + 1);
-      const stop = close < 0 ? command.length : close;
-      word += command.slice(i + 1, stop);
-      i = stop;
-    } else if (c === '"') {
-      inWord = true;
-      for (i++; i < command.length && command[i] !== '"'; i++) {
-        const d = command[i];
-        if (d === "\\" && i + 1 < command.length) {
-          const n = command[i + 1];
-          if (n === "\n") { i++; continue; }
-          if (n === "\r" && command[i + 2] === "\n") { i += 2; continue; }
-          if (DQ_ESCAPES.has(n)) { word += n; i++; continue; }
-        }
-        word += d;
-      }
-    } else if (c === "\\") {
-      const n = command[i + 1];
-      if (n === undefined) { word += c; inWord = true; continue; }
-      if (n === "\n") { i++; continue; }
-      if (n === "\r" && command[i + 2] === "\n") { i += 2; continue; }
-      word += n;
-      inWord = true;
-      i++;
-    } else if (WORD_BREAK.test(c)) {
-      end();
-    } else {
-      word += c;
-      inWord = true;
-    }
-  }
-  end();
-  return words;
 }
 
 /**
@@ -234,9 +190,15 @@ export async function mentionsProtectedPath(command, cwd, memo = pathMemo()) {
   return checks.some((c) => c.protected);
 }
 
-/** Does the command's text mention the word `publish`, in any quoting? @param {string} command */
+/**
+ * Does the command mention `publish` as a word of its own, however a shell lets it be spelled
+ * (spellsWord)? Narrowed on 2026-12-19 from `\bpublish\b` over the normalized text, which also
+ * matched path segments and hyphenated names and made every probe of the CLI's
+ * `dist/commands/publish/` bundle need a workaround.
+ * @param {string} command
+ */
 export function mentionsPublish(command) {
-  return PUBLISH_MENTION.test(normalize(command));
+  return spellsWord(command, "publish");
 }
 
 /**
@@ -275,6 +237,7 @@ export function readCommand(command, cwd) {
     }
     return { kind: "contributions", dir: c[1] ? resolveDir(c[1], cwd) : cwd };
   }
+  if (ARTIFACT_SHAPE.test(command)) return { kind: "other" };
   const m = command.match(SHAPE);
   if (!m) {
     return {

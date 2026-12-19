@@ -1,5 +1,5 @@
 // The Greptile rules no program decides (docs/commands.md §4.9: "one entry per … Greptile
-// judgment rule"). Greptile reviews every Store PR against the 61 rules in
+// judgment rule"). Greptile reviews every Store PR against the 67 rules in
 // `src/rules/greptile/config.json`; `rx preflight` covers the mechanical ones
 // (`GREPTILE_PREFLIGHT_RULES`), and the judgment ones are the rest: an agent reads the branch diff
 // for each and records pass / fail / n-a with evidence in `rx audit record`. The list is checked
@@ -91,6 +91,14 @@ export const GREPTILE_JUDGMENT_RULES = Object.freeze([
   "data-hooks-bugs",
   "oauth-token-bugs",
   "mcp-registry-entries",
+  // Widgets (raycast/extensions 8f73198, 2026-12-10). Their scope includes every extension's
+  // package.json, so an extension with no `widgets[]` records each as n-a.
+  "widget-manifest",
+  "widget-loading",
+  "widget-actions",
+  "widget-setup-ui-in-actions",
+  "widget-empty-error-states",
+  "widget-data-and-design",
   // Preflight covers part of each of these (classification "both").
   "store-screenshots",
   "unused-dependencies",

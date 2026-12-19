@@ -362,7 +362,7 @@ export async function run(ctx) {
   } else preflightResults = (await runStep(preflight, ctx, { root, flags: preflightFlags })).results;
   record("preflight", preflightResults);
 
-  const apiFloorRun = await runStep(apiFloor, ctx, { root, flags: { "--root": root, "--preset": presetPath } });
+  const apiFloorRun = await runStep(apiFloor, ctx, { root, flags: { "--root": root, "--preset": presetPath, "--extension-typescript": true } });
   record("api-floor", apiFloorRun.results);
 
   // 4. The tool steps, in the order the project needs them (build generates raycast-env.d.ts).

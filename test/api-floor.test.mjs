@@ -3,10 +3,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { _setRegistry, rangeLowerBound } from "../src/commands/api-floor.mjs";
+import { readAiConfig } from "../src/ai-config.mjs";
+import { _setRegistry, featuresInUse, rangeLowerBound } from "../src/commands/api-floor.mjs";
 import { compareSemver } from "../src/preset/applies.mjs";
 import { rx, withTempDir } from "./helpers.mjs";
 import { LOCK, makeExt, HOUSE_PRESET } from "./preflight-helpers.mjs";
@@ -36,7 +38,7 @@ test("1.x existing: at the floor passes, below it fails; manifest lower bound co
     assert.equal(by(ok)["api-floor-new"].verdict, "N/A");
     assert.match(by(ok)["api-floor-new"].message, /run rx stale first/);
     assert.equal(by(ok)["api-currency"].verdict, "WARN");
-    assert.deepEqual(ok.json.data, { policy: "existing-1x", floor: "1.104.25", resolved: "1.104.25", range: "^1.104.25", latest: "2.10.0", publication: "unknown" });
+    assert.deepEqual(ok.json.data, { policy: "existing-1x", floor: "1.104.25", resolved: "1.104.25", range: "^1.104.25", latest: "2.10.0", publication: "unknown", features: [] });
 
     const below = await rx(["api-floor", "--root", ext(dir, "1.103.10", "^1.103.0", "below"), "--preset", HOUSE_PRESET, "--json"]);
     assert.equal(below.code, 1);
@@ -190,4 +192,154 @@ test("api-currency: the major-version migration note appears only when npm lates
     assert.equal(by(cross)["api-currency"].verdict, "WARN");
     assert.equal(by(cross)["api-currency"].message, "1.104.25 is behind npm latest 2.11.1 (advisory: crossing a major is a migration, not a ship-time bump)");
   });
+});
+
+/**
+ * An extension using version-gated features. @param {string} dir @param {string} name
+ * @param {string} resolved @param {string} range @param {any} pkg @param {Record<string, string>} files
+ */
+const featureExt = (dir, name, resolved, range, pkg = {}, files = {}) =>
+  makeExt(join(dir, name), { pkg: { dependencies: { "@raycast/api": range }, ...pkg }, files: { "package-lock.json": LOCK(resolved), ...files } });
+
+test("api-floor-features: each version-gated feature in use is checked against the lockfile (FAIL) and the range (WARN)", async () => {
+  await withTempDir(async (dir) => {
+    latest = null;
+    const run = async (/** @type {string} */ root) => by(await rx(["api-floor", "--root", root, "--preset", HOUSE_PRESET, "--json"]))["api-floor-features"];
+
+    // No gated feature: N/A.
+    assert.equal((await run(featureExt(dir, "none", "2.18.0", "^2.18.0", {}, { "src/a.tsx": 'import { showHUD, showToast } from "@raycast/api";\nawait showHUD("Copied");\nawait showToast({ title: "x", primaryAction: { title: "Retry", onAction } });\n' }))).verdict, "N/A");
+
+    // widgets[] in the manifest, first in 2.16.0.
+    const wOk = await run(featureExt(dir, "w-ok", "2.17.1", "^2.17.0", { widgets: [{ name: "w", title: "W", description: "d" }] }));
+    assert.equal(wOk.verdict, "PASS", wOk.message);
+    const wLow = await run(featureExt(dir, "w-low", "2.15.1", "^2.15.0", { widgets: [{ name: "w", title: "W", description: "d" }] }));
+    assert.equal(wLow.verdict, "FAIL");
+    assert.match(wLow.message, /widgets.*2\.16\.0/);
+
+    // Source evidence never FAILs (a real use of a missing export already fails tsc against the
+    // lockfile); only exact manifest evidence does. Without --extension-typescript the text scan
+    // reads string text as code, and says so (the parsed form ignores it: next test).
+    const text = await run(featureExt(dir, "text", "2.16.0", "^2.16.0", {}, { "src/t.tsx": 'const md = "Use Icon.WindowTopLeft";\n' }));
+    assert.equal(text.verdict, "WARN", text.message);
+    assert.match(text.message, /icons-2\.17 \(src\/t\.tsx:1 \(text scan\)\)/);
+    // Another call's primaryAction across a comma or a line with no semicolon is not a HUD action.
+    const near = await run(featureExt(dir, "near", "2.17.1", "^2.17.0", {}, { "src/n.tsx": 'await Promise.all([showHUD("Copied"), showToast({ title: "Done", primaryAction: action })]);\nshowHUD("a")\nshowToast({ title: "b", secondaryAction: other })\n' }));
+    assert.equal(near.verdict, "N/A", near.message);
+    // An interpolation inside a template literal is code: it still counts.
+    const interp = await run(featureExt(dir, "interp", "2.18.0", "^2.18.0", {}, { "src/i.tsx": "const s = `${Icon.WindowTopLeft}`;\n" }));
+    assert.equal(interp.verdict, "PASS", interp.message);
+
+    // A 2.17 icon with a range that still admits 2.1.0: WARN on the range only.
+    const icon = await run(featureExt(dir, "icon", "2.18.0", "^2.1.0", {}, { "src/b.tsx": "const i = Icon.WindowTopLeft;\n" }));
+    assert.equal(icon.verdict, "WARN");
+    assert.match(icon.message, /icons-2\.17.*2\.17\.0/);
+
+    // showHUD with an action, first in 2.18.0, locked at 2.17.1: source evidence, so WARN (tsc
+    // fails it too), naming the lockfile. Multi-line call with nested parentheses.
+    const hud = await run(featureExt(dir, "hud", "2.17.1", "^2.17.0", {}, { "src/c.tsx": 'await showHUD(title("Copied"), {\n  primaryAction: { title: "Undo", onAction: () => undo() },\n});\n' }));
+    assert.equal(hud.verdict, "WARN", hud.message);
+    assert.match(hud.message, /2\.17\.1.*hud-actions.*2\.18\.0/);
+
+    // ai.modelProvider, first in 2.5.0, locked at 2.4.1: FAIL.
+    const ai = await run(featureExt(dir, "ai", "2.4.1", "^2.4.0", { ai: { modelProvider: "provider" } }));
+    assert.equal(ai.verdict, "FAIL");
+    assert.match(ai.message, /ai-model-provider.*2\.5\.0/);
+  });
+});
+
+test("api-floor-features: an AI capability declared in ai.json / ai.yaml counts as a manifest feature, merged as ray build merges it", async () => {
+  await withTempDir(async (dir) => {
+    const run = async (/** @type {string} */ name, /** @type {Record<string, string>} */ files, pkg = {}, resolved = "2.3.0") =>
+      by(await rx(["api-floor", "--root", featureExt(dir, name, resolved, `^${resolved}`, pkg, files), "--preset", HOUSE_PRESET, "--json"]))["api-floor-features"];
+    const yaml = await run("y", { "ai.yaml": "instructions: |\n  mcp: not a key\nskills:\n  - name: a\n" });
+    assert.equal(yaml.verdict, "FAIL", yaml.message);
+    assert.match(yaml.message, /ai-skills \(ai\.yaml skills\) needs 2\.4\.0/);
+    assert.doesNotMatch(yaml.message, /ai-mcp/);
+    const json = await run("j", { "ai.json": JSON.stringify({ mcp: { command: "x" } }), "ai.yaml": "skills:\n  - name: a\n" });
+    assert.match(json.message, /ai-mcp \(ai\.json mcp\) needs 2\.5\.0/);
+    assert.doesNotMatch(json.message, /ai-skills/, "the first file found is the only one read");
+    // Nested, null and empty values are not declarations; a null leaves package.json's value, an empty list replaces it.
+    for (const [name, text] of [["nested", "instructions: x\nother:\n  skills: 1\n"], ["null", "skills: null\nmcp: ~ # none\nmodelProvider:\ninstructions: x\n"], ["empty", "skills: []\n"]]) {
+      assert.equal((await run(name, { "ai.yml": text })).verdict, "N/A", name);
+    }
+    const kept = await run("kept", { "ai.yaml": "skills: null\n" }, { ai: { skills: [{ name: "a" }] } });
+    assert.match(kept.message, /ai-skills \(package\.json ai\.skills\)/);
+    assert.equal((await run("replaced", { "ai.yaml": "skills: []\n" }, { ai: { skills: [{ name: "a" }] } })).verdict, "N/A");
+    // A form rx does not read is said, never passed over.
+    for (const [file, text] of [["ai.yaml", "{skills: [{name: a}]}\n"], ["ai.yaml", "skills:\n  [\n    # none enabled\n  ]\n"], ["ai.yaml", "- skills\n"], ["ai.json5", "{skills: [{name: 'a'}]}"], ["ai.json", "{oops"]]) {
+      const r = await run(`unread-${text.length}`, { [file]: text });
+      assert.equal(r.verdict, "WARN", file);
+      assert.match(r.message, new RegExp(`${file.replace(".", "\\.")}(?: skills)? not read`), file);
+    }
+    // An unread value may replace package.json's, so that one is not evidence either.
+    for (const [name, text] of [["masked-key", "skills: &off []\n"], ["masked-file", "{skills: []}\n"]]) {
+      const masked = await run(name, { "ai.yaml": text }, { ai: { skills: [{ name: "a" }] }, widgets: [{ name: "w", title: "W", description: "d" }] }, "2.16.0");
+      assert.equal(masked.verdict, "WARN", masked.message);
+      assert.doesNotMatch(masked.message, /ai-skills/);
+      const low = await run(`${name}-low`, { "ai.yaml": text }, { ai: { skills: [{ name: "a" }] } });
+      assert.equal(low.verdict, "WARN", low.message);
+    }
+  });
+});
+
+test("readAiConfig agrees with a YAML parser wherever it answers, and says when it does not", async () => {
+  const { parse } = createRequire(import.meta.url)("yaml");
+  const present = (/** @type {any} */ v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length);
+  const values = ["", " null", " ~ # none", " []", " [ ]  # none", ' ""', " ''", " {}", " [{name: a}]", " text", " |\n  mcp: x", " |-\n", " >-\n  text", " &off []", " !!seq []",
+    "\n  - name: a", "\n- name: a", "\n-\n  name: a", "\n  -\n    name: a", "\n  # - name: a", "\n  # none\n  - name: b", "\n  [\n    # none enabled\n  ]", "\n  []", "\n  null", "\n  name: a", "\n  \"name\": a", "\n  text", "\n\n  - a"];
+  /** @type {((s: string) => string)[]} */
+  const shapes = [(s) => s, (s) => `---\n${s}`, (s) => `# c\n\n${s}\ninstructions: x\n`, (s) => `instructions: |\n  mcp: no\n  skills:\n${s}`, (s) => s.replace(/\n/g, "\r\n"), (s) => `\ufeff${s}`, (s) => s.replace(/^/gm, "  "), (s) => `- a\n${s}`, (s) => `a: 1\n${s}\n---\nb: 2\n`, (s) => `? x\n: y\n${s}`];
+  await withTempDir(async (dir) => {
+    let answered = 0;
+    for (const key of ["skills", '"skills"', "skills "]) for (const v of values) for (const shape of shapes) {
+      const text = shape(`${key}:${v}`);
+      writeFileSync(join(dir, "ai.yaml"), text);
+      const r = readAiConfig(dir);
+      if (!r?.keys || r.unsure.includes("skills")) continue;
+      answered++;
+      /** @type {any} */
+      let real;
+      try { real = parse(text); } catch { continue; } // ray build refuses the file too
+      assert.equal(present(r.keys.skills), present(real?.skills), JSON.stringify(text));
+      assert.equal("skills" in r.keys, (real?.skills ?? null) !== null, JSON.stringify(text));
+    }
+    assert.ok(answered > 250, `answered only ${answered}`);
+    for (const v of ["\n  - name: a", "\n-\n  name: a", "\n  name: a"]) {
+      writeFileSync(join(dir, "ai.yaml"), `skills:${v}\n`);
+      assert.equal(readAiConfig(dir)?.keys?.skills, true, v);
+    }
+  });
+});
+
+test("api-floor --extension-typescript parses the file as written, so a `//` in JSX text hides nothing", async () => {
+  await withTempDir(async (dir) => {
+    latest = null;
+    const root = featureExt(dir, "url", "2.18.0", "^2.16.0", {}, { "src/u.tsx": 'const el = <Text>https://example.com</Text>; const icon = Icon.WindowTopLeft;\nconst md = "Widget.List";\n' });
+    mkdirSync(join(root, "node_modules"), { recursive: true });
+    symlinkSync(dirname(createRequire(import.meta.url).resolve("typescript/package.json")), join(root, "node_modules", "typescript"));
+    const r = by(await rx(["api-floor", "--root", root, "--preset", HOUSE_PRESET, "--extension-typescript", "--json"]))["api-floor-features"];
+    assert.equal(r.verdict, "WARN", r.message);
+    assert.match(r.message, /icons-2\.17 \(src\/u\.tsx:1\) needs 2\.17\.0/);
+    assert.doesNotMatch(r.message, /widgets|text scan/);
+  });
+});
+
+test("featuresInUse, parsed: strings, JSX text and regex literals are not code; real uses are found wherever they sit", () => {
+  const ts = createRequire(import.meta.url)("typescript");
+  const features = JSON.parse(readFileSync(new URL("../src/rules/api-features.json", import.meta.url), "utf8")).features;
+  const ids = (/** @type {string} */ code) => featuresInUse({}, [{ rel: "src/a.tsx", code }], features, ts).map((u) => `${u.id}@${u.where}`);
+  // Prose that names features: nothing.
+  assert.deepEqual(ids('const md = "Use Icon.WindowTopLeft";\nconst el = <Detail markdown=\'Icon.WindowTopLeft and showHUD("x", { primaryAction: a })\' />;\nconst t = <Text>Widget.List and HUDAction</Text>;\nconst tpl = `Widget.List`;\n'), []);
+  // Another call's action: nothing.
+  assert.deepEqual(ids('await Promise.all([showHUD("Copied"), showToast({ title: "Done", primaryAction: action })]);\nshowHUD("a")\nshowToast({ title: "b", secondaryAction: other })\n'), []);
+  // Round-2 lexer traps: a quote in a regex or JSX text, a ) in a regex, a backtick in a regex.
+  assert.deepEqual(ids("const r = /'/; const icon = Icon.WindowTopLeft;\n"), ["icons-2.17@src/a.tsx:1"]);
+  assert.deepEqual(ids("const el = <Text>don't</Text>; const icon = Icon.WindowTopLeft;\n"), ["icons-2.17@src/a.tsx:1"]);
+  assert.deepEqual(ids("const r = /`/;\n\nshowHUD(/\\)/.source, { primaryAction: a });\n"), ["hud-actions@src/a.tsx:3"]);
+  // Interpolations, shorthand properties, the type, and a namespaced call all count.
+  assert.deepEqual(ids("const s = `${Widget.List}`;\n"), ["widgets@src/a.tsx:1"]);
+  assert.deepEqual(ids("await raycast.showHUD(\"x\", { secondaryAction });\n"), ["hud-actions@src/a.tsx:1"]);
+  assert.deepEqual(ids('import type { HUDAction } from "@raycast/api";\n'), ["hud-actions@src/a.tsx:1"]);
+  // A file that does not parse falls back to the text scan, and says so.
+  assert.deepEqual(ids("const = Icon.WindowTopLeft (\n"), ["icons-2.17@src/a.tsx:1 (text scan)"]);
 });

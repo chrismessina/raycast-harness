@@ -2,9 +2,17 @@
 
 ## Unreleased
 
+### New
+
+- `rx api-floor` checks each version-gated feature in use (widgets 2.16, newer icons 2.17, HUD actions 2.18, AI capabilities, also from `ai.json` or `ai.yaml`) against the lockfile and the range (`api-floor-features`). `--extension-typescript`, which `rx gates` passes, finds them by parsing with the extension's own TypeScript instead of a text scan.
+
 ### Changed
 
 - `rx pr verify` and `rx greptile wait` report a merged PR and name the next command, `rx post-merge <N>`.
+- The shipped Greptile rules are raycast/extensions `8f73198` (2026-12-10): six widget rules, judged in every audit (n-a without widgets).
+- `rx guard` reads `publish` only as a word of its own, so paths like `dist/commands/publish/index.js` no longer block. It also catches spellings it used to miss: brace expansions (`npm run {pub,pre}lish`), `$'…'`, `$"…"` and nested quoting.
+- `rx guard` lets GitHub's `gh pr-artifact publish <PR URL> …` through when its arguments are literal words, so PR artifacts can be posted.
+- `rx guard` protects rx state paths written as `$'…'`.
 
 ## 0.7.3
 

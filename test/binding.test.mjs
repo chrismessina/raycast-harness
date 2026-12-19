@@ -13,7 +13,8 @@ import { inspectKey, keyPaths, loadOrCreateKey } from "../src/attest.mjs";
 import { generationPaths, generationState, rotateGeneration, subjectOf } from "../src/binding.mjs";
 import { RxError } from "../src/errors.mjs";
 import { checkProtectedPath, resolveFsOrder } from "../src/audit/protected-paths.mjs";
-import { classifyCommand, mentionsProtectedPath, mentionsState, pathWords, shellWords } from "../src/audit/publish-command.mjs";
+import { classifyCommand, mentionsProtectedPath, mentionsState, pathWords } from "../src/audit/publish-command.mjs";
+import { shellWords } from "../src/audit/shell-words.mjs";
 import { FORBIDDEN, PRESET, auditRecord, bashPayload, buildGated, byId, fullEntries, gates, guard, stateDir, withGatedEnv, writeAttested, writeEntries } from "./gates-helpers.mjs";
 import { rx, withConfig, withTempDir } from "./helpers.mjs";
 
@@ -464,7 +465,7 @@ test("W7r2 #3: a config path with a space, quoted or backslash-escaped, is prote
     try {
       const target = join(cfg, "raycast-harness", "generations", "x.json");
       assert.equal((await checkProtectedPath(target, dir)).protected, true, "the intact pathname is protected");
-      for (const cmd of [`cp saved.json "${target}"`, `cp saved.json ${target.replace(/ /g, "\\ ")}`, `cp saved.json '${target}'`, `node t.mjs --out="${target}"`]) {
+      for (const cmd of [`cp saved.json "${target}"`, `cp saved.json ${target.replace(/ /g, "\\ ")}`, `cp saved.json '${target}'`, `node t.mjs --out="${target}"`, `cat $'${target}'`]) {
         assert.ok(pathWords(cmd).includes(target), `${cmd}: ${JSON.stringify(pathWords(cmd))}`);
         assert.ok(await mentionsProtectedPath(cmd, dir), cmd);
         assert.deepEqual(await classifyCommand(cmd, dir), { kind: "state" }, cmd);

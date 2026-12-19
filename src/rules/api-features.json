@@ -1,0 +1,144 @@
+{
+  "$comment": "The first @raycast/api version of each version-gated feature, as derived in the skills repo docs/reference/raycast-api-changelog.md. rx api-floor checks every feature an extension uses (api-floor-features). manifest: a package.json path (ai.* also as a top-level key of ai.json/ai.yaml) whose value (anything but absent, null, empty string or empty array) means the feature is used; a lockfile below its first version FAILs. Source features, found by parsing with --extension-typescript (else a text scan): member, an Object.name access for one of names; identifier, any use of that name; call, a call to name with an object-literal argument carrying one of props. A lockfile below a source feature only WARNs (tsc fails a real use). A range whose lower bound is below a first version WARNs.",
+  "features": [
+    {
+      "id": "ai-skills",
+      "first": "2.4.0",
+      "manifest": "ai.skills"
+    },
+    {
+      "id": "ai-model-provider",
+      "first": "2.5.0",
+      "manifest": "ai.modelProvider"
+    },
+    {
+      "id": "ai-mcp",
+      "first": "2.5.0",
+      "manifest": "ai.mcp"
+    },
+    {
+      "id": "widgets",
+      "first": "2.16.0",
+      "manifest": "widgets",
+      "member": {
+        "object": "Widget",
+        "names": [
+          "Charts",
+          "Gauges",
+          "List",
+          "Media",
+          "Stats",
+          "Status",
+          "Timer",
+          "EmptyState"
+        ]
+      }
+    },
+    {
+      "id": "icons-2.17",
+      "first": "2.17.0",
+      "member": {
+        "object": "Icon",
+        "names": [
+          "AppWindowActive",
+          "Archive",
+          "ArrowCircleClockwise",
+          "ArrowCircleCounterclockwise",
+          "ArrowLeftRight",
+          "ArrowReturn",
+          "ArrowRightSidebar",
+          "ArrowUpDown",
+          "ArrowsCompressWidth",
+          "ArrowsExpandWidth",
+          "ArrowsLeftRight",
+          "Avocado",
+          "Backpack",
+          "Bank",
+          "Barrier",
+          "Bed",
+          "Brain",
+          "Branch",
+          "BranchToChild",
+          "BranchToParent",
+          "Branched",
+          "Briefcase",
+          "CardsStacked",
+          "CheckDouble",
+          "DashedBorder",
+          "DocsStacked",
+          "DragHandle",
+          "Earphones",
+          "Find",
+          "GitBranch",
+          "Globe02",
+          "Globe03",
+          "HardDriveXMark",
+          "Important02",
+          "Important03",
+          "Info02",
+          "LabFlask",
+          "Lamp",
+          "Lamp2",
+          "Livestream02",
+          "Luggage",
+          "Macbook",
+          "MagnifyingGlassMinus",
+          "MagnifyingGlassPlus",
+          "Medal",
+          "Menu",
+          "MenuSmall",
+          "OpenInWindow",
+          "PaintRoller",
+          "Paw",
+          "PencilSquare",
+          "PizzaSlice",
+          "Plant",
+          "Pointer",
+          "Popcorn",
+          "Robot",
+          "SettingsSlider",
+          "Shield02",
+          "Shield03",
+          "Shield04",
+          "Signal1Of3",
+          "Signal2Of3",
+          "Signal3Of3",
+          "Signature",
+          "StarFilled",
+          "StarsSquare",
+          "Stethoscope",
+          "TestTube",
+          "TrafficCone",
+          "Video2",
+          "Wind0",
+          "Wind1",
+          "Wind2",
+          "WindowBottomCenter",
+          "WindowBottomLeft",
+          "WindowBottomRight",
+          "WindowCenter",
+          "WindowLayout",
+          "WindowMiddleLeft",
+          "WindowMiddleRight",
+          "WindowTopCenter",
+          "WindowTopLeft",
+          "WindowTopRight",
+          "Wrench",
+          "WrenchDisabled"
+        ]
+      }
+    },
+    {
+      "id": "hud-actions",
+      "first": "2.18.0",
+      "call": {
+        "name": "showHUD",
+        "props": [
+          "primaryAction",
+          "secondaryAction"
+        ]
+      },
+      "identifier": "HUDAction"
+    }
+  ]
+}

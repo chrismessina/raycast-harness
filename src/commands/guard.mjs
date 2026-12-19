@@ -36,8 +36,9 @@
 //   unknown   the command's text mentions the word `publish` but is not one of those shapes
 //             (`npm run "publish"`, `npx ray publish`, `FOO=1 npm run publish`, `(cd x); npm run
 //             publish`, `git commit -m "ray publish"`, …): blocked, "write it as a plain command".
-//             Words that only contain publish (`--published`, `publication`) are not
-//             mentions, so the plugin's own rx calls pass.
+//             Words that only contain publish (`--published`, `publication`) and path
+//             segments (`dist/commands/publish/index.js`) are not mentions, so the plugin's
+//             own rx calls and probes of the CLI's publish bundle pass.
 //   state     the command's text mentions `.git/rx` or `raycast-harness/attest.key` (same
 //             normalization, plus `/./` and repeated `/` collapsed), or any path-like word in it
 //             resolves to a protected path (src/audit/protected-paths.mjs: rx state, a worktree's
