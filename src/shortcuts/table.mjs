@@ -42,15 +42,18 @@ export const PLATFORMS = /** @type {const} */ (["macOS", "Windows"]);
  * (and the `ActionPanel` doc comment in `@raycast/api`'s types): the first and second action get `↵` and
  * `⌘↵` in a List, Grid or Detail, and `⌘↵` and `⌘⇧↵` in a Form. A shortcut prop that spells out a default
  * of the panel's own view either is that default or collides with it. Raycast lists both `return` and
- * `enter` as key equivalents, so both spellings are reserved.
+ * `enter` as key equivalents, so both spellings are reserved. `⌘A` is reserved too, though no doc says
+ * so: Raycast 2.18.1 strips it from a List action with "reserved by Raycast and has been removed"
+ * (video-downloader, 2026-12-20). Only a List was measured, so a Form host is not flagged.
  */
-export const RESERVED = Object.freeze(
-  ["return", "enter"].flatMap((key) => [
+export const RESERVED = Object.freeze([
+  ...["return", "enter"].flatMap((key) => [
     { modifiers: [], key, why: { list: "the primary action's default in a List, Grid or Detail" } },
     { modifiers: ["cmd"], key, why: { list: "the secondary action's default in a List, Grid or Detail", form: "the primary action's default in a Form" } },
     { modifiers: ["cmd", "shift"], key, why: { form: "the secondary action's default in a Form" } },
   ]),
-);
+  { modifiers: ["cmd"], key: "a", why: { list: "reserved by Raycast in a List, Grid or Detail, which strips it" } },
+]);
 
 /** Elements whose `actions` prop takes the panel, by the defaults their view assigns. */
 const LIST_HOSTS = new Set(["List", "List.Item", "List.EmptyView", "Grid", "Grid.Item", "Grid.EmptyView", "Detail"]);

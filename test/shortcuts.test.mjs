@@ -242,6 +242,10 @@ test("table: extraction does not pin the minified identifier, normalizes opt/alt
   assert.equal(formatBinding({ modifiers: ["ctrl", "alt"], key: "d" }, "Windows"), "ctrl+alt+d");
   assert.deepEqual(reservedMatch({ modifiers: ["shift", "cmd"], key: "enter" }, "Form"), { why: "the secondary action's default in a Form", certain: true });
   assert.equal(reservedMatch({ modifiers: ["cmd"], key: "k" }, "Form"), null);
+  // Raycast 2.18.1 strips ⌘A from a List action ("reserved by Raycast and has been removed"), video-downloader 2026-12-20.
+  assert.equal(reservedMatch({ modifiers: ["cmd"], key: "A" }, "List.Item")?.certain, true);
+  assert.equal(reservedMatch({ modifiers: ["cmd", "shift"], key: "a" }, "List.Item"), null);
+  assert.equal(reservedMatch({ modifiers: ["ctrl"], key: "a" }, "List.Item"), null);
   assert.equal(loadTable(TABLE).appVersion, "2.10.1.0");
   assert.throws(() => extractCommonTable('A.Common={Bad:{macOS:{modifiers:["hyper"],key:"s"},Windows:{modifiers:[],key:"s"}}}'), /Common\.Bad\.macOS is not/);
 });

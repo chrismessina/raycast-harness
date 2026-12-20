@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `rx shortcuts check` flags `⌘A` on a List, Grid or Detail action (`shortcut-reserved`): Raycast strips it as reserved.
+
 ## 0.8.0
 
 One board of the open work across your extensions, and who takes the next step: `rx status`.
