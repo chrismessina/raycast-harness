@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildRows } from "../src/status/board.mjs";
-import { ago, checkoutLines, recapLines } from "../src/status/recap.mjs";
+import { ago, checkoutLines, checkoutRecaps, recapLines } from "../src/status/recap.mjs";
 import { folderNames } from "../src/status/view.mjs";
 
 // The facts `rx status --ext` recaps an item with (docs/commands.md § rx status, "--ext").
@@ -54,4 +54,18 @@ test("a checkout: where it was left, what is unreleased as plain text, the hando
   assert.equal(facts({ lastCommit: null, branch: null, changed: null, handoffLine: null })[0][1], "unknown: not under git, or git could not read it");
   assert.equal(facts({ lastCommit: null, branch: null, changed: 2, handoffLine: null })[0][1], "no commits read; 2 files uncommitted");
   assert.match(facts({ changelogTop: { title: "T", date: "{PR_MERGE_DATE}", bullets: ["x".repeat(300)] } })[1][1], /^T: x{159}…$/);
+});
+
+test("checkouts: an unreleased entry another checkout already printed is named, not repeated; one that differs is printed", () => {
+  const entry = (/** @type {string[]} */ ...bullets) => ({ title: "Subtitles", date: "{PR_MERGE_DATE}", bullets });
+  const cs = [["a", entry("x", "y")], ["b", entry("x", "y")], ["c", entry("x", "z")], ["d", entry("x", "y")]].map(([n, changelogTop]) => checkout({ path: `/code/${n}`, changelogTop, handoffLine: null }));
+  const got = checkoutRecaps(cs, folderNames(cs.map((c) => c.path)), NOW);
+  assert.deepEqual(got.map((c) => [c.name, c.path, c.lines.find((l) => l.label === "Unreleased")?.text]), [
+    ["a", "/code/a", "Subtitles: x (+1 more)"],
+    ["b", "/code/b", "same as a"],
+    ["c", "/code/c", "Subtitles: x (+1 more)"],
+    ["d", "/code/d", "same as a"],
+  ]);
+  const released = checkout({ changelogTop: { title: "Old", date: "2026-01-01", bullets: [] } });
+  assert.ok(checkoutRecaps([released, { ...released, path: "/code/z" }], new Map(), NOW).every((c) => c.lines.every((l) => l.label !== "Unreleased")));
 });

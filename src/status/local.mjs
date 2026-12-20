@@ -13,7 +13,7 @@ import { realOr } from "./fleet.mjs";
 
 /**
  * @typedef {{
- *   slug: string, path: string, description: string | null, changelogTop: { title: string, date: string | null, bullets: string[] } | null, changelogUnread: boolean,
+ *   slug: string, path: string, description: string | null, changelogTop: { title: string, date: string | null, bullets: string[], body: string } | null, changelogUnread: boolean,
  *   handoff: boolean, handoffLine: string | null, branch: string | null, lastCommit: { subject: string, at: string } | null, changed: number | null, dirty: boolean, ahead: boolean, lastActivityAt: string | null, activityUnread: boolean, publicationPr: number | null, records: Set<number>,
  * }} Checkout
  *   `handoffLine`: HANDOFF.md's first line, its heading marks dropped. `branch` is null when detached or
@@ -103,7 +103,7 @@ async function readCheckout(path, pkg, errors) {
   c.changelogUnread = !(await attempt(() => {
     const file = join(path, "CHANGELOG.md");
     const top = parseChangelog(ifPresent(() => readFileSync(file, "utf8")) ?? "").entries[0];
-    if (top) c.changelogTop = { title: top.title, date: top.date, bullets: top.bullets.map((b) => b.replace(/^\s*[-*]\s+/, "").trim()) };
+    if (top) c.changelogTop = { title: top.title, date: top.date, bullets: top.bullets.map((b) => b.replace(/^\s*[-*]\s+/, "").trim()), body: top.body };
   }));
   await attempt(() => {
     c.handoff = lstatSync(join(path, "HANDOFF.md"), { throwIfNoEntry: false }) !== undefined;

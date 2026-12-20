@@ -123,3 +123,15 @@ test("mostRecent: the n extensions touched last with all their items, newest fir
   assert.equal(mostRecent(list, 99).length, list.length);
   assert.ok(!got(3).some(([s]) => s === "unread"), "an unknown activity time ranks last");
 });
+
+test("columns are as wide as their text: a wide window does not push the next step away from the goal", () => {
+  const list = rows({ authored: [merged({ title: "Short goal" }), pr({ number: 11, slugs: ["otty"], title: "A longer goal here" })], checkouts: [checkout({})] });
+  const at = (/** @type {number} */ columns) => view(list, { columns }).split("\n").filter((l) => l.includes("→"));
+  assert.match(at(300)[0], /Short goal {10}→ /);
+  assert.match(at(300)[1], /A longer goal here {2}(→|Raycast team →) /);
+  assert.deepEqual(at(300), at(200), "past the text's own width, the window's width changes nothing");
+  // A goal too long for one line leaves a short next step its whole width.
+  const long = view(rows({ authored: [pr({ title: "word ".repeat(80).trim() })] }), { columns: 140 }).split("\n").filter((l) => l.includes("word"));
+  assert.match(long[0], /→ review$/);
+  assert.equal(long.length, 5, "82 columns for the goal, not 60");
+});

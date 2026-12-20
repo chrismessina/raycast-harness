@@ -5,7 +5,7 @@
 import { homedir } from "node:os";
 import { ArgError } from "../errors.mjs";
 import { buildRows, clean, mostRecent, rowText } from "../status/board.mjs";
-import { AI_MODEL, aiRecap, checkoutLines, recapLines } from "../status/recap.mjs";
+import { AI_MODEL, aiRecap, checkoutRecaps, recapLines } from "../status/recap.mjs";
 import { readFleet, updateFleet } from "../status/fleet.mjs";
 import { readGithub } from "../status/github.mjs";
 import { discover } from "../status/local.mjs";
@@ -126,7 +126,7 @@ async function board({ ext, recent, ai, only, cwd, results, log, terminal }) {
   let aiText = null;
   /** @type {{ text: string, by: string } | { why: string } | null} */
   let aiShown = null;
-  const mineOut = ext === null ? [] : checkouts.map((c) => ({ name: names.get(c.path) ?? c.path, path: c.path, lines: checkoutLines(c, now) }));
+  const mineOut = ext === null ? [] : checkoutRecaps(checkouts, names, now);
   if (ai) {
     log("asking Claude for a recap…\n");
     const said = rows.length ? await aiRecap([...rows.map((r) => ({ head: rowText(r, now), lines: recapOf(r) })), ...mineOut.map(({ name, lines }) => ({ head: `checkout ${name}`, lines }))], [...local.errors, ...github.errors]) : { ok: /** @type {const} */ (false), why: `no item found${only === null ? "" : " in the selected sections"}${partial ? " (partial)" : ""}` };

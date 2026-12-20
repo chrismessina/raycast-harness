@@ -53,6 +53,24 @@ export function checkoutLines(c, now) {
   return out;
 }
 
+/**
+ * Each checkout by name with its lines. An unreleased entry that an earlier one holds word for word
+ * is `same as <its name>`: two branches of one extension usually share it.
+ * @param {Checkout[]} checkouts @param {Map<string, string>} names folderNames() of them @param {number} now
+ */
+export function checkoutRecaps(checkouts, names, now) {
+  /** @type {Map<string, string>} */
+  const seen = new Map();
+  return checkouts.map((c) => {
+    const name = names.get(c.path) ?? c.path;
+    const entry = JSON.stringify(c.changelogTop);
+    const first = seen.get(entry);
+    if (first === undefined) seen.set(entry, name);
+    const lines = checkoutLines(c, now).map((l) => (l.label === "Unreleased" && first !== undefined ? { ...l, text: `same as ${first}` } : l));
+    return { name, path: c.path, lines };
+  });
+}
+
 export const AI_MODEL = "haiku";
 const SYSTEM = [
   "You write a recap of one Raycast extension's open work for its developer, the way a coding session recap reads when they come back to it.",

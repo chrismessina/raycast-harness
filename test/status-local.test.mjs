@@ -4,6 +4,8 @@ import { chmodSync, lutimesSync, mkdirSync, readFileSync, readdirSync, realpathS
 import { join } from "node:path";
 import { fakeExtension, withTempDir } from "./helpers.mjs";
 import { commit, g, initRepo, write } from "./upstream-fixtures.mjs";
+import { checkoutRecaps } from "../src/status/recap.mjs";
+import { folderNames } from "../src/status/view.mjs";
 import { discover, isWorking } from "../src/status/local.mjs";
 import { recordPath, writeRecord } from "../src/post-merge/record.mjs";
 import { writePublication } from "../src/publication.mjs";
@@ -86,7 +88,7 @@ test("discover: no upstream → not ahead; a {PR_MERGE_DATE} top entry is Workin
     const [c] = (await discover({ parents: [parent], cwd: dir })).checkouts;
     assert.equal(c.ahead, false);
     assert.equal(c.dirty, false);
-    assert.deepEqual(c.changelogTop, { title: "Faster search", date: "{PR_MERGE_DATE}", bullets: ["x"] });
+    assert.deepEqual(c.changelogTop, { title: "Faster search", date: "{PR_MERGE_DATE}", bullets: ["x"], body: "- x" });
     assert.equal(isWorking(c), true);
   });
 });
@@ -275,5 +277,15 @@ test("discover: a CHANGELOG.md that cannot be read is an error and is marked, no
     mkdirSync(join(a, "CHANGELOG.md"));
     const r = await discover({ parents: [parent], cwd: dir });
     assert.deepEqual([r.errors.length, r.checkouts[0].changelogUnread, r.checkouts[0].changelogTop], [1, true, null]);
+  });
+});
+
+test("two checkouts' entries are the same only when all their text is, past the bullets' first lines", async () => {
+  await inParent(async (dir, parent) => {
+    const entry = (/** @type {string} */ more) => `# C\n\n## [Subtitles] - {PR_MERGE_DATE}\n\n- Save subtitles\n  ${more}\n`;
+    for (const [name, more] of [["a", "Any language."], ["b", "Originals only."], ["c", "Any language."]]) writeFileSync(join(await repo(parent, name), "CHANGELOG.md"), entry(more));
+    const { checkouts } = await discover({ parents: [parent], cwd: dir });
+    const said = checkoutRecaps(checkouts, folderNames(checkouts.map((c) => c.path)), Date.now()).map((c) => [c.name, c.lines.find((l) => l.label === "Unreleased")?.text]);
+    assert.deepEqual(said.sort(), [["a", "Subtitles: Save subtitles"], ["b", "Subtitles: Save subtitles"], ["c", "same as a"]]);
   });
 });
