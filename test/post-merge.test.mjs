@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, realpathSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { PNG } from "pngjs";
@@ -12,8 +12,9 @@ import { PNG_SIGNATURE, buildChunk, insertChunk, readChunks } from "../src/png.m
 import { ensureSigningKey, signingKeyPaths } from "../src/signing-key.mjs";
 import { writePublication } from "../src/publication.mjs";
 import { _setInstallStopForTests } from "../src/post-merge/install.mjs";
+import { readRecord, recordPath, writeRecord } from "../src/post-merge/record.mjs";
 import { _setBeforeSignForTests } from "../src/post-merge/commit.mjs";
-import { unambiguousUrl } from "../src/post-merge/push.mjs";
+import { gitAt, resolveDestination, shownUrl, unambiguousUrl } from "../src/post-merge/push.mjs";
 
 // `rx post-merge` (docs/commands.md § rx post-merge), the validate phase and --dry-run. Every run
 // uses a fake GitHub transport that throws on any request it does not expect, a fake
@@ -27,7 +28,7 @@ const BASE = "d3".repeat(20);
 const USER = "a1".repeat(20);
 const BOT = "b2".repeat(20);
 const USER2 = "f5".repeat(20);
-const STEPS = ["post-merge-pr", "post-merge-rewrites", "post-merge-adopt", "post-merge-signing", "post-merge-commit", "post-merge-push"];
+const STEPS = ["post-merge-pr", "post-merge-rewrites", "post-merge-adopt", "post-merge-signing", "post-merge-commit", "post-merge-push", "post-merge-record"];
 
 /** An 8-bit RGBA PNG. @param {[number, number, number, number]} [pixel] */
 function png(pixel = [200, 100, 50, 255]) {
@@ -191,7 +192,7 @@ async function pm(fx, argv = [String(N), "--dry-run"]) {
   assert.ok(r.json, `no JSON: ${r.stdout}${r.stderr}`);
   /** @type {Record<string, any>} */
   const by = Object.fromEntries(r.json.results.map((/** @type {any} */ x) => [x.id, x]));
-  // Every run reports each of the six step ids exactly once; the only other id is an ERROR before
+  // Every run reports each of the seven step ids exactly once; the only other id is an ERROR before
   // step 1 (args, input or root).
   const ids = r.json.results.map((/** @type {any} */ x) => x.id);
   for (const id of STEPS) assert.equal(ids.filter((/** @type {string} */ i) => i === id).length, 1, `${id} reported once: ${r.stdout}`);
@@ -1163,5 +1164,297 @@ test("apply, push retry: a refused push leaves the commit; a re-run pushes it; a
     assert.equal(r.by["post-merge-push"].verdict, "WARN");
     assert.equal(r.by["post-merge-push"].message, "HEAD carries the cleanup subject but changes more than raycastbot's files; not pushed");
     assert.equal(await remoteMain(fx), remote);
+  });
+});
+
+test("post-merge-push: a re-run after the push (remote tip = the cleanup commit) is PASS already pushed", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    assert.equal((await pm(fx, APPLY)).code, 0);
+    const sha = await rev(fx, "HEAD");
+    const again = await pm(fx, APPLY);
+    assert.equal(again.by["post-merge-push"].verdict, "PASS", again.stdout);
+    assert.equal(again.by["post-merge-push"].message, `already pushed: ${fx.bare} refs/heads/main is ${sha.slice(0, 7)}`);
+    assert.equal(again.data.pushed, null);
+    assert.equal(await remoteMain(fx), sha);
+  });
+});
+
+test("resolveDestination: pushurl differs from url → the push URL", async () => {
+  await withFixture({}, async (fx) => {
+    const [a] = await threeRemotes(fx);
+    await g(fx.top, ["config", "remote.origin.pushurl", a]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "main" }), { source: "upstream", remote: "origin", url: a, ref: "refs/heads/main", base: null });
+  });
+});
+
+test("resolveDestination: two push URLs → problem", async () => {
+  await withFixture({}, async (fx) => {
+    const [a, b] = await threeRemotes(fx);
+    for (const u of [a, b]) await g(fx.top, ["config", "--add", "remote.origin.pushurl", u]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "main" }), { source: "upstream", problem: "origin pushes to 2 URLs" });
+  });
+});
+
+test("resolveDestination: no upstream, main tracks origin → landing, origin's URL and main's merge ref", async () => {
+  await withFixture({}, async (fx) => {
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "feature/x" }), { source: "landing", remote: "origin", url: fx.bare, ref: "refs/heads/main", base: "main" });
+  });
+  await withFixture({ remote: false }, async (fx) => {
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "main" }), { source: "landing", problem: "main has no upstream branch, and no other local main or master tracks a remote" });
+  });
+});
+
+test("resolveDestination: no main, master tracks origin/trunk → landing, base master, ref refs/heads/trunk", async () => {
+  await withFixture({}, async (fx) => {
+    await g(fx.top, ["push", "-q", "origin", "main:refs/heads/trunk"]);
+    await g(fx.top, ["branch", "-q", "-m", "main", "master"]);
+    await g(fx.top, ["config", "branch.master.merge", "refs/heads/trunk"]);
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "feature/x" }), { source: "landing", remote: "origin", url: fx.bare, ref: "refs/heads/trunk", base: "master" });
+  });
+});
+
+test("resolveDestination: landing remote with two push URLs → problem; the landing hint's N/A message is unchanged", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const [a, b] = await threeRemotes(fx);
+    for (const u of [a, b]) await g(fx.top, ["config", "--add", "remote.origin.pushurl", u]);
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "feature/x" }), { source: "landing", problem: "origin pushes to 2 URLs" });
+    const r = await pm(fx, APPLY);
+    assert.equal(r.by["post-merge-push"].verdict, "N/A");
+    assert.equal(r.by["post-merge-push"].message, "feature/x has no upstream branch; not pushed. To land it on origin's main (1 commit(s) ahead of local main; the push sends only those origin lacks): git push origin refs/heads/feature/x:refs/heads/main && git fetch . refs/heads/feature/x:refs/heads/main");
+  });
+});
+
+test("resolveDestination: an insteadOf rule that rewrites the landing URL again → problem, since the printed push by remote name would not follow it", async () => {
+  await withFixture({}, async (fx) => {
+    const [a] = await threeRemotes(fx);
+    await g(fx.top, ["config", `url.${a}.insteadOf`, fx.bare]);
+    await g(fx.top, ["config", "remote.origin.url", "start:"]);
+    await g(fx.top, ["config", `url.${fx.bare}.insteadOf`, "start:"]);
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    assert.deepEqual(await resolveDestination({ top: fx.top, branch: "feature/x" }), { source: "landing", problem: `an insteadOf rule rewrites ${fx.bare}` });
+    const main = await resolveDestination({ top: fx.top, branch: "main" });
+    assert.equal("url" in main && main.url, fx.bare, "an upstream push names the URL, so git rewrites it the same way for the push and the check");
+  });
+});
+
+// ---- post-merge-record: the destination holds the merged content --------------------------------
+
+const STALE_RECORD = { pr: N, mergeCommit: MERGE, outcome: /** @type {const} */ ("complete"), at: "2026-11-22T00:00:00.000Z" };
+/** @param {any} r @param {string} why */
+function assertNoRecord(r, why) {
+  assert.equal(r.by["post-merge-record"].verdict, "N/A", r.stdout);
+  assert.ok(r.by["post-merge-record"].message.startsWith(why), r.by["post-merge-record"].message);
+  assert.equal(r.data.record, null);
+}
+
+test("post-merge-record: a real run that pushes writes complete", async () => {
+  for (const mono of [false, true]) {
+    await withFixture({ key: "registered", mono }, async (fx) => {
+      const r = await pm(fx, APPLY);
+      assert.equal(r.by["post-merge-record"].verdict, "PASS", r.stdout);
+      assert.equal(r.by["post-merge-record"].message, `complete: ${fx.bare} refs/heads/main holds every rewritten file`);
+      const rec = await readRecord(fx.root, N);
+      assert.deepEqual(rec, { pr: N, mergeCommit: MERGE, outcome: "complete", at: r.data.record.at });
+      assert.deepEqual(r.data.record, { outcome: "complete", at: rec.at });
+    });
+  }
+});
+
+test("post-merge-record: the old record is gone before the first network call; one that cannot be removed stops the run", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const file = await recordPath(fx.root, N);
+    await writeRecord(fx.root, STALE_RECORD);
+    /** @type {boolean[]} */
+    const seen = [];
+    setTransport(/** @type {any} */ (new Proxy(/** @type {any} */ (fx.t), { get: (t, k) => (typeof t[k] === "function" ? (/** @type {any[]} */ ...a) => { seen.push(existsSync(file)); return t[k](...a); } : t[k]) })));
+    await pm(fx, APPLY);
+    assert.equal(seen[0], false);
+
+    await writeRecord(fx.root, STALE_RECORD);
+    chmodSync(join(file, ".."), 0o500);
+    seen.length = 0;
+    const r = await pm(fx, APPLY);
+    chmodSync(join(file, ".."), 0o700);
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(r.by.input.message, /^cannot remove the cleanup record .*4242\.json: EACCES/);
+    assert.equal(seen.length, 0);
+  });
+});
+
+test("post-merge-record: a stop before the PR is read still removes the named PR's record", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const file = await recordPath(fx.root, N);
+    await writeRecord(fx.root, STALE_RECORD);
+    writeFileSync(join(file, "..", "..", "publication.json"), "{");
+    const r = await pm(fx, APPLY);
+    assert.equal(r.code, 2, r.stdout);
+    assert.equal(existsSync(file), false);
+  });
+});
+
+test("post-merge-record: a dry run writes nothing and keeps the record it finds", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const r = await pm(fx);
+    assertNoRecord(r, "dry run writes no record");
+    assert.equal(existsSync(await recordPath(fx.root, N)), false);
+    await writeRecord(fx.root, STALE_RECORD);
+    await pm(fx);
+    assert.deepEqual(await readRecord(fx.root, N), STALE_RECORD);
+  });
+});
+
+test("post-merge-record: a stopped run removes a stale record", async () => {
+  await withFixture({ key: "registered", upstream: { "CHANGELOG.md": "# changed upstream\n" } }, async (fx) => {
+    await writeRecord(fx.root, STALE_RECORD);
+    const r = await pm(fx, APPLY);
+    assert.equal(r.by["post-merge-adopt"].verdict, "FAIL");
+    assertNotReached(r.by, ["post-merge-record"], "post-merge-adopt did not pass");
+    assert.equal(existsSync(await recordPath(fx.root, N)), false);
+  });
+});
+
+test("post-merge-record: a refused push leaves no record; the retry after it lands writes complete", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    await writeRecord(fx.root, STALE_RECORD);
+    const hook = join(fx.top, ".git", "hooks", "pre-push");
+    script(hook, "exit 1");
+    const first = await pm(fx, APPLY);
+    assert.equal(first.by["post-merge-push"].verdict, "ERROR");
+    assertNotReached(first.by, ["post-merge-record"], "post-merge-push did not pass");
+    assert.equal(existsSync(await recordPath(fx.root, N)), false);
+    rmSync(hook);
+    assert.equal((await pm(fx, APPLY)).by["post-merge-record"].verdict, "PASS");
+    assert.equal((await readRecord(fx.root, N))?.outcome, "complete");
+  });
+});
+
+test("post-merge-record: no upstream, landing commands run by hand → the next run writes complete", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    const first = await pm(fx, APPLY);
+    assertNoRecord(first, `not complete: ${fx.bare} refs/heads/main does not hold the merged CHANGELOG.md`);
+    await g(fx.top, ["push", "-q", "origin", "refs/heads/feature/x:refs/heads/main"]);
+    await g(fx.top, ["fetch", "-q", ".", "refs/heads/feature/x:refs/heads/main"]);
+    assert.equal((await pm(fx, APPLY)).by["post-merge-record"].verdict, "PASS");
+  });
+});
+
+test("post-merge-record: a repository with no remote is its own destination; one whose remote nothing tracks is not", async () => {
+  await withFixture({ key: "registered", remote: false }, async (fx) => {
+    const r = await pm(fx, APPLY);
+    assert.equal(r.by["post-merge-push"].verdict, "N/A");
+    assert.equal(r.by["post-merge-record"].verdict, "PASS", r.stdout);
+    assert.equal(r.by["post-merge-record"].message, "complete: no remote to push to, and main holds every rewritten file");
+    assert.equal((await readRecord(fx.root, N))?.outcome, "complete");
+    await g(fx.top, ["remote", "add", "origin", join(fx.dir, "elsewhere.git")]);
+    assertNoRecord(await pm(fx, APPLY), "can't check the destination: main has no upstream branch");
+  });
+});
+
+test("post-merge-record: monorepo compares extensions/alpha/CHANGELOG.md, not the root's", async () => {
+  await withFixture({ key: "registered", mono: true }, async (fx) => {
+    await commit(fx.top, { "CHANGELOG.md": POST_CL, "metadata/x-1.png": POST_PNG }, "root files with the merged bytes");
+    await g(fx.top, ["push", "-q", "origin", "main"]);
+    await commit(fx.top, { "other.txt": "x\n" }, "keeps the cleanup from being pushed");
+    const r = await pm(fx, APPLY);
+    assert.equal(r.by["post-merge-push"].verdict, "WARN");
+    assertNoRecord(r, `not complete: ${fx.bare} refs/heads/main does not hold the merged extensions/alpha/CHANGELOG.md`);
+  });
+});
+
+test("post-merge-record: no rewrites → complete without a fetch", async () => {
+  await withFixture({ commits: [commitRow(USER, "chris", BASE)] }, async (fx) => {
+    rmSync(fx.bare, { recursive: true });
+    const r = await pm(fx, APPLY);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.by["post-merge-record"].message, "complete: raycastbot rewrote nothing");
+    assert.equal((await readRecord(fx.root, N))?.outcome, "complete");
+  });
+});
+
+test("post-merge-record: a fetch failure → N/A, no record", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    await g(fx.top, ["switch", "-q", "-c", "feature/x"]);
+    rmSync(fx.bare, { recursive: true });
+    await writeRecord(fx.root, STALE_RECORD);
+    const r = await pm(fx, APPLY);
+    assert.equal(r.code, 0, r.stdout);
+    assertNoRecord(r, "not complete: fetch failed: ");
+    assert.equal(existsSync(await recordPath(fx.root, N)), false);
+  });
+});
+
+test("post-merge-record: the fetch moves no tracking ref and creates no tag", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const other = join(fx.dir, "other");
+    await g(fx.dir, ["clone", "-q", fx.bare, other]);
+    const moved = await commit(other, { "elsewhere.txt": "x\n" }, "pushed from elsewhere");
+    await g(other, ["tag", "v1"]);
+    await g(other, ["push", "-q", "origin", "main", "v1"]);
+    const refs = async () => (await g(fx.top, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes", "refs/tags"])).stdout;
+    const before = await refs();
+    assert.match(before, /refs\/remotes\/origin\/main/);
+    const r = await pm(fx, APPLY);
+    assertNoRecord(r, "not complete: ");
+    assert.equal(await rev(fx, "FETCH_HEAD"), moved, "the destination was fetched");
+    assert.equal(await refs(), before);
+  });
+});
+
+test("post-merge-record: two push URLs → N/A can't check the destination", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const [a, b] = await threeRemotes(fx);
+    for (const u of [a, b]) await g(fx.top, ["config", "--add", "remote.origin.pushurl", u]);
+    assertNoRecord(await pm(fx, APPLY), "can't check the destination: origin pushes to 2 URLs");
+  });
+});
+
+test("post-merge-record: a record write failure is ERROR under post-merge-record, after the push's own PASS", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const dir = join(await recordPath(fx.root, N), "..");
+    mkdirSync(join(dir, ".."), { recursive: true });
+    writeFileSync(dir, "a file where the directory belongs\n");
+    const r = await pm(fx, APPLY);
+    assert.equal(r.code, 2);
+    assert.equal(r.by["post-merge-push"].verdict, "PASS");
+    stepError(r, "post-merge-record", "internal");
+  });
+});
+
+test("readRecord: absent → null; malformed, or another PR's → ERROR input", async () => {
+  await withFixture({}, async (fx) => {
+    assert.equal(await readRecord(fx.root, N), null);
+    const file = await writeRecord(fx.root, STALE_RECORD);
+    for (const bad of ["{", "null", JSON.stringify({ ...STALE_RECORD, outcome: "partial" }), JSON.stringify({ ...STALE_RECORD, pr: 1 })]) {
+      writeFileSync(file, bad);
+      await assert.rejects(readRecord(fx.root, N), (/** @type {any} */ e) => e.id === "input" && e.message.includes(file));
+    }
+  });
+});
+
+test("gitAt: a git call that is killed or fails never shows the URL's credentials", async () => {
+  await withTempDir(async (dir) => {
+    const url = "https://me:ghp_secret@github.com/o/r.git";
+    const stub = (/** @type {string} */ body) => writeFileSync(join(dir, "git"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const opts = { cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin` } };
+    stub("kill -9 $$");
+    await assert.rejects(gitAt(url, ["ls-remote", url], opts), (/** @type {any} */ e) => e.message.includes("https://github.com/o/r.git") && !e.message.includes("ghp_secret"));
+    stub('echo "fatal: unable to access $2" >&2; exit 128');
+    assert.equal((await gitAt(url, ["ls-remote", url], opts)).stderr.trim(), "fatal: unable to access https://github.com/o/r.git");
+  });
+});
+
+test("shownUrl: credentials in a push URL never reach a message", async () => {
+  assert.equal(shownUrl("https://me:ghp_secret@github.com/o/r.git"), "https://github.com/o/r.git");
+  assert.equal(shownUrl("https://ghp_secret@github.com/o/r.git"), "https://github.com/o/r.git");
+  for (const same of ["https://github.com/o/r@v1.git", "git@github.com:o/r.git", "/tmp/a@b/r.git"]) assert.equal(shownUrl(same), same);
+  await withFixture({ key: "registered" }, async (fx) => {
+    // file:// ignores a host part only when it is localhost, so the push itself fails; what matters is what is printed.
+    await g(fx.top, ["config", "remote.origin.pushurl", `file://me:ghp_secret@localhost${fx.bare}`]);
+    const r = await pm(fx, APPLY);
+    assert.equal(r.stdout.includes("ghp_secret"), false, r.stdout);
   });
 });

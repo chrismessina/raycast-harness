@@ -4,6 +4,8 @@
 
 ### New
 
+- `rx status` lists every open item across your extensions: its goal, its stage and who has the next step. In a terminal it prints in color, wrapped to the window; `--recent <n>` shows the extensions you touched last, plus any review requests; `--section` shows only the sections you name. `--ext <slug>` recaps where each item and checkout was left off and what comes next, and `--ai` has Claude write that up.
+- `rx post-merge` records a cleanup as complete once the destination branch holds it (`post-merge-record`).
 - `rx api-floor` checks each version-gated feature in use (widgets 2.16, newer icons 2.17, HUD actions 2.18, AI capabilities, also from `ai.json` or `ai.yaml`) against the lockfile and the range (`api-floor-features`). `--extension-typescript`, which `rx gates` passes, finds them by parsing with the extension's own TypeScript instead of a text scan.
 
 ### Changed
@@ -13,6 +15,11 @@
 - `rx guard` reads `publish` only as a word of its own, so paths like `dist/commands/publish/index.js` no longer block. It also catches spellings it used to miss: brace expansions (`npm run {pub,pre}lish`), `$'…'`, `$"…"` and nested quoting.
 - `rx guard` lets GitHub's `gh pr-artifact publish <PR URL> …` through when its arguments are literal words, so PR artifacts can be posted.
 - `rx guard` protects rx state paths written as `$'…'`.
+
+### Fixed
+
+- `rx post-merge` run again after a successful push says `already pushed`, not that the remote moved.
+- `rx post-merge` leaves credentials out of the push URLs it prints.
 
 ## 0.7.3
 

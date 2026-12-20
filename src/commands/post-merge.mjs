@@ -2,7 +2,7 @@
 // raycast/extensions merges this extension's PR, adopt what raycastbot rewrote on the PR branch
 // before the squash (the {PR_MERGE_DATE} stamp, recompressed PNGs) in one signed commit, and push it.
 //
-// The run is a sequence of six steps, each with its own check id, emitted on every run:
+// The run is a sequence of seven steps, each with its own check id, emitted on every run:
 //   1 post-merge-pr        the PR is this extension's and merged            src/post-merge/github.mjs
 //   2 post-merge-rewrites  raycastbot's trailing commits, the adoption set  src/post-merge/github.mjs
 //   3 post-merge-adopt     each path's sides decided by the outcome table   src/post-merge/decide.mjs
@@ -10,15 +10,17 @@
 //   5 post-merge-commit    Prepare and Sign                                 src/post-merge/commit.mjs
 //                          Install under git's index lock                   src/post-merge/install.mjs
 //   6 post-merge-push      the cleanup commit to the upstream's single URL  src/post-merge/push.mjs
+//   7 post-merge-record    does the destination hold the merged content?    src/post-merge/record.mjs
 //
 // Writes, without --dry-run (the documented payload exception, docs/commands.md §1): the adopted
 // blobs, a tree and the signed commit into the object database (validate phase: unreachable until
 // Install); then, under index.lock, the index entries of the adopted paths (every other entry is
 // kept), the adopted files (temp file plus rename; a STAMP replaces one heading line), and the
 // current branch, moved one commit by update-ref against its old value; finally a push of that one
-// commit to the branch's upstream URL. The signing key is created on first need. No repo state of
-// rx's own is written. Under --dry-run every read and check runs and nothing outside the cache is
-// written.
+// commit to the branch's upstream URL. The signing key is created on first need. Last, the
+// destination ref is fetched (FETCH_HEAD and objects only) and the cleanup record in the repo state is
+// written when it holds every rewritten file, removed otherwise. Under --dry-run every read and check
+// but that one runs, and nothing outside the cache is written.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,14 +33,15 @@ import { prepare, sign } from "../post-merge/commit.mjs";
 import { decidePath } from "../post-merge/decide.mjs";
 import { readPull, readRewrites } from "../post-merge/github.mjs";
 import { install } from "../post-merge/install.mjs";
-import { cleanupSubject, planPush, push, qualifyHead } from "../post-merge/push.mjs";
+import { cleanupSubject, planPush, push, qualifyHead, resolveDestination, shownUrl } from "../post-merge/push.mjs";
+import { destinationHolds, remotelessHolds, removeRecord, writeRecord } from "../post-merge/record.mjs";
 import { currentBranch, headCommit, localRepo, operationInProgress } from "../post-merge/sides.mjs";
 import { checkSigning } from "../post-merge/signing.mjs";
 
 export { _setInstallStopForTests } from "../post-merge/install.mjs";
 export { _setBeforeSignForTests } from "../post-merge/commit.mjs";
 
-const STEPS = /** @type {const} */ (["post-merge-pr", "post-merge-rewrites", "post-merge-adopt", "post-merge-signing", "post-merge-commit", "post-merge-push"]);
+const STEPS = /** @type {const} */ (["post-merge-pr", "post-merge-rewrites", "post-merge-adopt", "post-merge-signing", "post-merge-commit", "post-merge-push", "post-merge-record"]);
 /** @typedef {typeof STEPS[number]} Step */
 
 /** @type {import("../cli.mjs").CommandSpec} */
@@ -52,9 +55,9 @@ export const spec = {
     "--dry-run": { type: "boolean", help: "run every read and check, print the plan (files, commit message, push) and write nothing outside the cache" },
   },
   network:
-    "GitHub API through the transport (the pull request, its commits, each raycastbot commit, two tree listings, the authenticated user and that user's SSH signing keys); the published-copy refresh (git fetch of raycast/extensions into the cache); git ls-remote and git push of the current branch's upstream URL",
+    "GitHub API through the transport (the pull request, its commits, each raycastbot commit, two tree listings, the authenticated user and that user's SSH signing keys); the published-copy refresh (git fetch of raycast/extensions into the cache); git ls-remote and git push of the current branch's upstream URL; git fetch of the destination ref",
   state:
-    "reads repo/publication.json; refreshes cache/upstream/; creates the signing key on first need (never under --dry-run); without --dry-run writes the adopted blobs, a tree and the signed commit into the object database, then under index.lock sets the adopted paths' index entries (keeping every other entry), writes the adopted files into the payload and moves the current branch by one commit (update-ref against its old value), then pushes that commit; writes no repo state of its own; under --dry-run writes nothing outside the cache",
+    "reads repo/publication.json; refreshes cache/upstream/; creates the signing key on first need (never under --dry-run); without --dry-run writes the adopted blobs, a tree and the signed commit into the object database, then under index.lock sets the adopted paths' index entries (keeping every other entry), writes the adopted files into the payload and moves the current branch by one commit (update-ref against its old value), then pushes that commit; then writes repo/post-merge/<N>.json when the destination holds the cleanup, having removed any earlier one at the start (that check fetches one ref, writing FETCH_HEAD and objects only); under --dry-run writes nothing outside the cache",
   checks: {
     "post-merge-pr": { description: "the PR's head is ext/<name> and it merged (N/A when open or closed unmerged)", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-rewrites": { description: "raycastbot's trailing commits on the PR branch modified or added only files inside the extension", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
@@ -62,6 +65,7 @@ export const spec = {
     "post-merge-signing": { description: "the rx signing key exists and is registered on GitHub as a signing key", levels: ["PASS", "FAIL", "WARN", "N/A", "ERROR"] },
     "post-merge-commit": { description: "the signed cleanup commit, installed under git's index lock (under --dry-run, the planned one)", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-push": { description: "the cleanup commit goes to the branch's single upstream URL as a one-commit fast-forward", levels: ["PASS", "WARN", "N/A", "ERROR"] },
+    "post-merge-record": { description: "the destination branch holds raycastbot's merged content for every rewritten file, recorded as complete", levels: ["PASS", "N/A", "ERROR"] },
   },
   data: {
     pr: "int — the pull request number used",
@@ -73,6 +77,7 @@ export const spec = {
     signingKey: "{ path, created: boolean, registered: boolean | null } | null",
     commit: "string | null — the cleanup commit this run made",
     pushed: "{ remote, branch } | null — the remote name and the merge ref pushed",
+    record: "{ outcome: \"complete\", at } | null — the cleanup record this run wrote",
     dryRun: "boolean",
   },
 };
@@ -94,6 +99,7 @@ export async function run({ args, root, results, log }) {
     signingKey: /** @type {object | null} */ (null),
     commit: /** @type {string | null} */ (null),
     pushed: /** @type {{ remote: string, branch: string } | null} */ (null),
+    record: /** @type {{ outcome: "complete", at: string } | null} */ (null),
     dryRun,
   };
   /** @type {Set<string>} */
@@ -110,14 +116,17 @@ export async function run({ args, root, results, log }) {
     for (const id of STEPS) if (!emitted.has(id)) results.na(id, `not reached: ${why}`);
     return { data };
   };
-
   try {
     const given = positionalPr(args.positionals.pr);
+    const publication = async () => readPublication(await repoStatePathReadOnly(dir, PUBLICATION_FILE));
+    const n = given ?? recordedPr(await publication());
+    data.pr = n;
+    // An earlier record goes before anything else is read, so that however this run ends, only one
+    // that checks the destination again says complete. If it cannot be removed, the run stops.
+    if (!dryRun) await removeRecord(dir, n);
     const name = readName(dir);
     const repo = await localRepo(dir);
-    const rec = readPublication(await repoStatePathReadOnly(dir, PUBLICATION_FILE));
-    const n = given ?? recordedPr(rec);
-    data.pr = n;
+    const rec = await publication();
 
     // 1. The pull request.
     current = "post-merge-pr";
@@ -153,6 +162,38 @@ export async function run({ args, root, results, log }) {
     const plan = await withPublishedCopy({ name, refresh: true, log }, async (copy) => steps(copy.published && copy.directory && rw.paths.length ? await topLevel(copy.directory) : null));
     if (plan.stop) return done(plan.stop);
 
+    // 7. The record, on every run that got past step 5, however the push went.
+    const settle = async () => {
+      current = "post-merge-record";
+      if (dryRun) {
+        record("N/A", current, "dry run writes no record");
+        return done("");
+      }
+      const { rows } = plan;
+      /** @type {{ holds: true } | { holds: false, why: string }} */
+      let held = { holds: true };
+      let complete = "raycastbot rewrote nothing";
+      if (rows.length) {
+        const dest = await resolveDestination({ top: repo.top, branch: /** @type {string} */ (data.branch) });
+        if ("problem" in dest) {
+          held = (await remotelessHolds({ top: repo.top, rows })) ?? { holds: false, why: `can't check the destination: ${dest.problem}` };
+          complete = `no remote to push to, and ${data.branch} holds every rewritten file`;
+        } else {
+          held = await destinationHolds({ top: repo.top, dest, rows });
+          complete = `${shownUrl(dest.url)} ${dest.ref} holds every rewritten file`;
+        }
+      }
+      if (!held.holds) {
+        record("N/A", current, held.why);
+        return done("");
+      }
+      const at = new Date().toISOString();
+      await writeRecord(dir, { pr: n, mergeCommit: /** @type {string} */ (pull.mergeSha), outcome: "complete", at });
+      data.record = { outcome: "complete", at };
+      record("PASS", current, `complete: ${complete}`);
+      return done("");
+    };
+
     // 6. The push.
     current = "post-merge-push";
     const branch = /** @type {string} */ (data.branch);
@@ -162,24 +203,24 @@ export async function run({ args, root, results, log }) {
       const q = await qualifyHead({ top: repo.top, n, rows: plan.rows });
       if (q.status === "mismatch") {
         record("WARN", current, "HEAD carries the cleanup subject but changes more than raycastbot's files; not pushed");
-        return done("");
+        return await settle();
       }
       if (q.status === "none") {
         record("N/A", current, "nothing committed");
-        return done("");
+        return await settle();
       }
       cleanup = { sha: q.sha, parent: q.parent };
     }
     const target = await planPush({ top: repo.top, branch, parent: cleanup.parent, cleanup: cleanup.sha, cleanupLine: `planned ${cleanupSubject(n)}` });
     if (target.verdict !== "PASS" || !target.target || dryRun || !cleanup.sha) {
       record(target.verdict, current, target.message, target.details);
-      return done("");
+      return await settle();
     }
     const { remote, url, mergeRef, tip } = target.target;
     await push({ top: repo.top, url, mergeRef, tip, commit: cleanup.sha });
     data.pushed = { remote, branch: mergeRef };
-    record("PASS", current, `pushed ${cleanup.sha.slice(0, 7)} to ${url} ${mergeRef}`);
-    return done("");
+    record("PASS", current, `pushed ${cleanup.sha.slice(0, 7)} to ${shownUrl(url)} ${mergeRef}`);
+    return await settle();
   } catch (e) {
     // One completion path for every exception. A step that throws reports ERROR under its own check
     // id, the message led by the underlying id (`github: …`, `git: …`, `internal: …`); the steps

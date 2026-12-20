@@ -9,9 +9,9 @@
 // It is a plain record: no attestation, no binding to a checkout or a receipt, and nothing here
 // touches the network. Exactly these four keys; anything else is a malformed record.
 
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { RxError } from "./errors.mjs";
-import { repoStatePath, writeJsonAtomic } from "./state.mjs";
+import { ifPresent, repoStatePath, writeJsonAtomic } from "./state.mjs";
 
 export const PUBLICATION_FILE = "publication.json";
 export const PUBLICATION_KEYS = Object.freeze(["repo", "pr", "remoteSha", "at"]);
@@ -87,11 +87,12 @@ export async function writePublication(root, record) {
  * @returns {PublicationRecord | null}
  */
 export function readPublication(file) {
-  if (!existsSync(file)) return null;
   /** @type {unknown} */
   let value;
   try {
-    value = JSON.parse(readFileSync(file, "utf8"));
+    const text = ifPresent(() => readFileSync(file, "utf8"));
+    if (text === null) return null;
+    value = JSON.parse(text);
   } catch (e) {
     throw new RxError(`publication record ${file} is unreadable: ${/** @type {Error} */ (e).message}`, { id: "input" });
   }

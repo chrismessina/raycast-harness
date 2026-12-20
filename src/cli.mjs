@@ -32,12 +32,15 @@ export const VERSION = /** @type {string} */ (PKG.version);
  *   stdin: () => Promise<string>,
  *   log: (s: string) => void,
  *   version: string,
+ *   terminal?: Terminal | null,
  * }} CommandContext
  *   `root` is the resolved extension root (always set when spec.root is "required"; null when
  *   "optional" found none or "none"). A "none" command that needs a root from somewhere else
  *   (guard reads it from the hook payload) calls resolveRoot itself. `log` writes progress to
- *   stderr, never to stdout.
- * `transport` is the documented exception for `guard` (docs/commands.md §4.9 "Transport"): when present
+ *   stderr, never to stdout. `terminal` is set when stdout is one: a person is reading.
+ * @typedef {{ columns: number, color: boolean }} Terminal
+ * `transport` is the documented exception for `guard` (docs/commands.md §4.9 "Transport") and for
+ * `status` on a terminal (§ rx status, "On a terminal"): when present
  * and no output format was given (neither `--format` nor `--json`), the dispatcher writes `transport.stdout` verbatim and returns
  * `transport.exit` instead of rendering verdict lines. The check-id registry is still enforced.
  * @typedef {{ data?: Record<string, unknown>, fingerprint?: string | null, transport?: { stdout: string, exit: number } } | void} CommandOutput
@@ -118,14 +121,17 @@ function defaultStdin(stdinReader) {
 /**
  * Run the CLI. Returns the exit code; never calls process.exit.
  * @param {string[]} argv tokens after the program name
- * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, stdout?: (s: string) => void, stderr?: (s: string) => void, stdin?: () => Promise<string>, commandsDir?: string }} [io]
- *   `commandsDir` is a test-only override of where commands are discovered.
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, stdout?: (s: string) => void, stderr?: (s: string) => void, stdin?: () => Promise<string>, commandsDir?: string, terminal?: Terminal | null }} [io]
+ *   `commandsDir` is a test-only override of where commands are discovered. `terminal` describes
+ *   `stdout`; left out, it is the process's own when output goes there, else none.
  */
 export async function runCli(argv, io = {}) {
   const cwd = io.cwd ?? process.cwd();
   const env = io.env ?? process.env;
   const write = io.stdout ?? ((s) => process.stdout.write(s));
   const log = io.stderr ?? ((s) => process.stderr.write(s));
+
+  const terminal = io.terminal ?? (io.stdout || !process.stdout.isTTY ? null : { columns: process.stdout.columns || 80, color: process.stdout.hasColors(16, env) }); // hasColors honors NO_COLOR and TERM=dumb
 
   const [name, ...rest] = argv;
   const results = new Results();
@@ -211,7 +217,7 @@ export async function runCli(argv, io = {}) {
   /** @type {Awaited<ReturnType<typeof executeCommand>>} */
   let out;
   try {
-    out = await executeCommand(mod, { args, root, cwd, env, results, stdin: defaultStdin(io.stdin), log, version: VERSION }, CLI_ERRORS);
+    out = await executeCommand(mod, { args, root, cwd, env, results, stdin: defaultStdin(io.stdin), log, version: VERSION, terminal }, CLI_ERRORS);
     if (!out.threw) {
       if (out.transport && !args.format) {
         const stray = strayResult(results, checks);

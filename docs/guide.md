@@ -124,7 +124,20 @@ rx preflight --preset "$PRESET"    # plus the house rules
 rx changelog                       # placeholder, bullets
 ```
 
-After a merge, run `rx post-merge` first: it adopts the merge-stamped CHANGELOG and the recompressed screenshots, so the tree matches what shipped. An extension identical to its published copy has nothing to ship, so with `--published` `changelog-placeholder` and `changelog-updated` report `N/A nothing to ship: the payload is identical to the published copy`; any change brings them back, and the next entry must carry `{PR_MERGE_DATE}`. Without `--published`, `changelog-updated`, `command-renamed` and `changelog-history` report `N/A no published copy given; pass --published <dir> (rx stale prints it)`. That names the missing flag; it says nothing about whether the extension is published.
+After a merge, run `rx post-merge` first: it adopts the merge-stamped CHANGELOG and the recompressed screenshots, so the tree matches what shipped. Once the branch on GitHub holds those files it records the cleanup as complete, so `rx status` stops listing the PR; that check fetches one ref and overwrites `FETCH_HEAD`. An extension identical to its published copy has nothing to ship, so with `--published` `changelog-placeholder` and `changelog-updated` report `N/A nothing to ship: the payload is identical to the published copy`; any change brings them back, and the next entry must carry `{PR_MERGE_DATE}`. Without `--published`, `changelog-updated`, `command-renamed` and `changelog-history` report `N/A no published copy given; pass --published <dir> (rx stale prints it)`. That names the missing flag; it says nothing about whether the extension is published.
+
+### See where everything stands
+
+```sh
+rx status --setup --add ~/extensions   # once: the folders that hold your checkouts
+rx status                                        # every open item, its goal, and who has the next step
+rx status --recent 10                            # the 10 extensions touched last, plus review requests
+rx status --section you,reviews                  # only some sections: you, claude, others, reviews, icebox
+rx status --ext <slug>                           # one extension: where each item was left off and what comes next
+rx status --ext <slug> --ai                      # the same, also written up by Claude in two or three sentences
+```
+
+A goal is read from what you already keep: the PR title, the CHANGELOG entry still marked `{PR_MERGE_DATE}`, or the `package.json` description. Edit that to change what the board says. Local work, drafts, PRs with changes requested and closed PRs move to ICEBOX after more than 7 days untouched. Everything else stays where it is, and so does anything whose last activity cannot be read.
 
 ### See what changed against the published copy
 
