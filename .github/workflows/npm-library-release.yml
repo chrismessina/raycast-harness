@@ -1,7 +1,7 @@
 name: npm library release (reusable)
 
 # The release half of Chris's npm libraries (raycast-logger, raycast-kit, raycast-downloader,
-# raycast-faker). Each library calls this from a small `release.yml` stub, started with
+# raycast-faker, raycast-markdown-kit). Each library calls this from a small `release.yml` stub, started with
 #   gh workflow run release.yml -f version=x.y.z
 # Phases, from scripts/lib-release.mjs plan:
 #   prepare   bump (package.json, package-lock.json, the CHANGELOG heading), run the library's
