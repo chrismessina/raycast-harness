@@ -2,17 +2,19 @@
 
 ## Unreleased
 
+One board of the open work across your extensions, and who takes the next step: `rx status`.
+
 ### New
 
-- `rx status` lists every open item across your extensions: its goal, its stage and who has the next step. In a terminal it prints in color, wrapped to the window; `--recent <n>` shows the extensions you touched last, plus any review requests; `--section` shows only the sections you name. `--ext <slug>` recaps where each item and checkout was left off and what comes next, and `--ai` has Claude write that up.
+- `rx status` shows the open work across your extensions: goal, stage, who acts next. `--ext` recaps one, `--ai` writes it up, `--section` and `--recent` filter.
 - `rx post-merge` records a cleanup as complete once the destination branch holds it (`post-merge-record`).
-- `rx api-floor` checks each version-gated feature in use (widgets 2.16, newer icons 2.17, HUD actions 2.18, AI capabilities, also from `ai.json` or `ai.yaml`) against the lockfile and the range (`api-floor-features`). `--extension-typescript`, which `rx gates` passes, finds them by parsing with the extension's own TypeScript instead of a text scan.
+- `rx api-floor` checks the version-gated features you use (widgets, newer icons, HUD actions, AI) against the lockfile and range (`api-floor-features`).
 
 ### Changed
 
 - `rx pr verify` and `rx greptile wait` report a merged PR and name the next command, `rx post-merge <N>`.
 - The shipped Greptile rules are raycast/extensions `8f73198` (2026-12-10): six widget rules, judged in every audit (n-a without widgets).
-- `rx guard` reads `publish` only as a word of its own, so paths like `dist/commands/publish/index.js` no longer block. It also catches spellings it used to miss: brace expansions (`npm run {pub,pre}lish`), `$'…'`, `$"…"` and nested quoting.
+- `rx guard` reads `publish` only as a word of its own, so `dist/commands/publish/index.js` passes, and it catches more quoted spellings.
 - `rx guard` lets GitHub's `gh pr-artifact publish <PR URL> …` through when its arguments are literal words, so PR artifacts can be posted.
 - `rx guard` protects rx state paths written as `$'…'`.
 
