@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 One board of the open work across your extensions, and who takes the next step: `rx status`.
 

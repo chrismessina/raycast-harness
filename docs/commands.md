@@ -29,7 +29,7 @@ Every command accepts `--json` and then prints exactly one document:
 ```json
 {
   "command": "preflight",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "fingerprint": null,
   "data": { },
   "results": [
