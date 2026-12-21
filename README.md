@@ -9,12 +9,19 @@ Most of the procedure around a Store submission is deterministic: is the publish
 ## Install and run
 
 ```sh
+brew install chrismessina/tap/rx                    # installs `rx`
+rx commands
+```
+
+Or run it through npm without installing:
+
+```sh
 npx @chrismessina/raycast-harness commands          # list commands
 npx @chrismessina/raycast-harness preflight         # from an extension root
 npx @chrismessina/raycast-harness doctor
 ```
 
-Requires macOS and Node 22.12 or newer. The package declares `"os": ["darwin"]`, because rx reads Raycast.app and its `Info.plist` with `plutil`, which only macOS has. The executable is available as both `rx` and `raycast-harness`.
+Requires macOS and Node 22.12 or newer (Homebrew installs its own). The package declares `"os": ["darwin"]`, because rx reads Raycast.app and its `Info.plist` with `plutil`, which only macOS has. The executable is available as both `rx` and `raycast-harness`.
 
 ## Verdict protocol
 
