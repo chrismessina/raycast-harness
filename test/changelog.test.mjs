@@ -514,3 +514,24 @@ test("changelog --merge: when ours is an older published CHANGELOG (its first en
     assert.equal(readFileSync(join(repo, "CHANGELOG.md"), "utf8"), v3);
   });
 });
+
+test("changelog --merge: an older-looking ours whose entry body differs (a redaction, an edit) is not taken over; ERROR, nothing written", async () => {
+  await withTempDir(async (dir) => {
+    const repo = await initRepo(join(dir, "ext"));
+    const pkg = JSON.stringify({ name: "ext", commands: [] });
+    const v1 = "# Changelog\n\n## [First] - 2026-12-01\n\n- One\n";
+    const ours = "# Changelog\n\n## [Second] - 2026-12-10\n\n- Two, with a line redacted\n\n## [First] - 2026-12-01\n\n- One\n";
+    const theirs = "# Changelog\n\n## [Third] - 2026-12-21\n\n- Three\n\n## [Second] - 2026-12-10\n\n- Two, with a private-example line\n\n## [First] - 2026-12-01\n\n- One\n";
+    await commit(repo, { "package.json": pkg, "CHANGELOG.md": v1 }, "base");
+    await g(repo, ["branch", "theirs"]);
+    await commit(repo, { "CHANGELOG.md": ours }, "ours");
+    await g(repo, ["checkout", "-q", "theirs"]);
+    await commit(repo, { "CHANGELOG.md": theirs }, "theirs");
+    await g(repo, ["checkout", "-q", "main"]);
+    assert.equal(await startMerge(repo, "theirs"), 1);
+    const before = readFileSync(join(repo, "CHANGELOG.md"), "utf8");
+    const r = await rx(["changelog", "--merge", "--json"], { cwd: repo });
+    assert.equal(by(r)["changelog-merge"].verdict, "ERROR", r.stdout);
+    assert.equal(readFileSync(join(repo, "CHANGELOG.md"), "utf8"), before);
+  });
+});

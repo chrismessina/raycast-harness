@@ -192,12 +192,24 @@ function loadRedactions(path) {
 }
 
 /**
+ * Whether ours is exactly the tail of theirs: theirs' last `ours.length` entries are ours, in order,
+ * same title, date and body byte for byte. A placeholder entry never qualifies (it is unpublished
+ * work), nor does a redacted or edited body, so taking theirs can drop nothing ours holds.
+ * @param {import("../changelog/parse.mjs").Entry[]} ours @param {import("../changelog/parse.mjs").Entry[]} theirs
+ */
+function behindOf(ours, theirs) {
+  if (!ours.length || ours.length >= theirs.length) return false;
+  const tail = theirs.slice(theirs.length - ours.length);
+  return ours.every((o, i) => o.date !== PLACEHOLDER && o.title === tail[i].title && o.date === tail[i].date && o.body === tail[i].body);
+}
+
+/**
  * Rebuild CHANGELOG.md from the two known-good sources of a merge in progress. Ours contributes
  * everything above the first heading of theirs; theirs contributes from that heading down. The
  * boundary is the ours entry that `sameEntry` matches to theirs' first entry (stamped vs
- * placeholder count as the same entry). When ours matches no boundary but every ours entry is exactly
- * one theirs entry, ours is an older published CHANGELOG and theirs is the result. Otherwise no match,
- * or more than one → error, nothing written.
+ * placeholder count as the same entry). When ours matches no boundary but is exactly the tail of
+ * theirs (`behindOf`), ours is an older published CHANGELOG and theirs is the result. Otherwise no
+ * match, or more than one → error, nothing written.
  * Exported for tests.
  * @param {string} dir extension root (CHANGELOG.md is read as `HEAD:./CHANGELOG.md`, so a monorepo subdirectory works)
  * @returns {Promise<{ text: string, fromHead: number, fromTheirs: number, behind?: boolean } | { error: string, details: import("../verdict.mjs").Detail[] }>}
@@ -220,8 +232,7 @@ export async function rebuild(dir) {
   // Ours is an older published CHANGELOG (Rex #35606: the previous release, while a contributor's
   // release merged since): every entry of ours is exactly one entry of theirs, so theirs is ours plus
   // newer entries and is the whole result.
-  if (!candidates.length && ours.entries.length && ours.entries.every((o) => theirs.entries.filter((t) => sameEntry(t, o)).length === 1))
-    return { text: theirsText, fromHead: 0, fromTheirs: theirs.entries.length, behind: true };
+  if (!candidates.length && behindOf(ours.entries, theirs.entries)) return { text: theirsText, fromHead: 0, fromTheirs: theirs.entries.length, behind: true };
   if (candidates.length !== 1) {
     return {
       error: candidates.length === 0
