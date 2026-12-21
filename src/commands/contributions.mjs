@@ -22,6 +22,7 @@ import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSyn
 import { join, relative, resolve } from "node:path";
 import { parseChangelog, sameEntry, stampProblem } from "../changelog/parse.mjs";
 import { readPackageJson } from "../root.mjs";
+import { blobInHistory } from "./stale.mjs";
 import { RxError } from "../errors.mjs";
 import { run as exec } from "../exec.mjs";
 import { git, topLevel } from "../git.mjs";
@@ -120,7 +121,7 @@ async function decide(dir, publishedDir, commitRev, results) {
     const published = existsSync(pubFile) && statSync(pubFile).isFile() ? await publishedBlob(dir, path, pubFile, incoming) : null;
     let outcome;
     let text;
-    if (published && incoming === published && (await inOurHistory(dir, path, published))) {
+    if (published && incoming === published && (await blobInHistory(dir, path, published))) {
       outcome = "OURS-SAFE";
       text = `OURS-SAFE incoming ${incoming} == published ${published}`;
     } else if (published && incoming === published && !(path === "CHANGELOG.md" && ours && (await changelogContained(dir, incoming, ours)))) {
@@ -338,19 +339,6 @@ async function hashAsPath(cwd, path, file) {
   return (await git(["hash-object", "--path", path, "--", file], { cwd })).stdout.trim();
 }
 
-/**
- * Whether `blob` is the content of `path` in some commit of HEAD's history: then ours already went
- * through the published version, so it supersedes it. `--full-history` keeps every parent of a
- * merge (default simplification follows only a TREESAME one) and `--diff-merges=separate` (never the
- * user's log.diffMerges setting) diffs each merge against each
- * parent, so a version that only a merge resolution created is found too (Codex R1-02). Otherwise the published copy is newer than
- * ours or someone else's (a later release, a contributor's PR).
- * @param {string} cwd extension root @param {string} path extension-relative @param {string} blob
- */
-async function inOurHistory(cwd, path, blob) {
-  const r = await git(["--literal-pathspecs", "log", "-1", "--full-history", "--diff-merges=separate", "--format=%H", `--find-object=${blob}`, "HEAD", "--", path], { cwd, allowFail: true });
-  return r.code === 0 && r.stdout.trim() !== "";
-}
 
 /**
  * The published file's blob id, compared with `incoming`: when its raw bytes are exactly the

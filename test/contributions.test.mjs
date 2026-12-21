@@ -437,3 +437,28 @@ test("the history check sees a version a merge created, behind a later merge tha
     assert.equal(r.json.data.conflicted[0].outcome, "OURS-SAFE", r.stdout);
   });
 });
+
+test("the history check matches the exact path, never a file under a former directory of that name (R3-01)", async () => {
+  await withTempDir(async (dir) => {
+    const repo = await initRepo(join(dir, "repo"));
+    const A = "export const build = 'A';\n";
+    const base = extensionFiles("ext", { "src/build/index.ts": A });
+    await commit(repo, base, "history: a directory");
+    await g(repo, ["rm", "-q", "-r", "src/build"]);
+    await commit(repo, { "src/build": "B\n" }, "refactor: the directory becomes a file");
+    await g(repo, ["branch", "theirs"]);
+    await commit(repo, { "src/build": "C\n" }, "ours");
+    await g(repo, ["checkout", "-q", "theirs"]);
+    await commit(repo, { "src/build": A }, "Pull contributions");
+    await g(repo, ["checkout", "-q", "main"]);
+    assert.equal(await startMerge(repo, "theirs"), 1);
+    const published = join(dir, "published");
+    const { write } = await import("./upstream-fixtures.mjs");
+    const pub = { ...base, "src/build": A };
+    delete pub["src/build/index.ts"];
+    write(published, pub);
+    const r = await rx(["contributions", "--published", published, "--json"], { cwd: repo });
+    assert.equal(r.json.data.conflicted[0].path, "src/build", r.stdout);
+    assert.equal(r.json.data.conflicted[0].outcome, "PUBLISHED-UNSEEN");
+  });
+});
