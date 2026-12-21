@@ -497,7 +497,12 @@ async function releaseLater(fx, files) {
 
 test("SUPERSEDED: HEAD holds the later release's file → PASS, nothing to commit; a git filter on the path does not matter", async () => {
   await withFixture({ upstream: { "CHANGELOG.md": LATER_CL } }, async (fx) => {
-    await commit(fx.top, { "CHANGELOG.md": LATER_CL, "metadata/x-1.png": POST_PNG, ".gitattributes": "CHANGELOG.md ident\n" }, "sync with published");
+    await commit(fx.top, { "CHANGELOG.md": LATER_CL, "metadata/x-1.png": POST_PNG }, "sync with published");
+    // A clean filter that changes the bytes: the conversion checks would refuse this path.
+    await g(fx.top, ["config", "filter.upper.clean", "tr a-z A-Z"]);
+    write(fx.top, { ".git/info/attributes": "CHANGELOG.md filter=upper\n" });
+    const raw = (await g(fx.top, ["hash-object", "--no-filters", "CHANGELOG.md"])).stdout.trim();
+    assert.notEqual((await g(fx.top, ["hash-object", "CHANGELOG.md"])).stdout.trim(), raw, "the filter changes the hash");
     const r = await pm(fx);
     assert.equal(r.code, 0, r.stdout);
     assert.equal(fileRow(r, "CHANGELOG.md").outcome, "SUPERSEDED");
