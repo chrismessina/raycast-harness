@@ -2,6 +2,10 @@
 
 ## 0.8.3
 
+### New
+
+- `rx lint` runs rx's ESLint rules on an extension, with new warnings for long toasts, crowded rows, forgetful dropdowns and missing empty views.
+
 ### Fixed
 
 - `rx contributions` says `PUBLISHED-UNSEEN`, not `OURS-SAFE`, when the published copy is not in our history.
