@@ -180,6 +180,9 @@ test("gates: the dispatcher lists it with every step's check ids declared", asyn
   const cmd = r.json.data.commands.find((/** @type {any} */ c) => c.name === "gates");
   assert.ok(cmd);
   for (const id of ["stale-check", "scan-files", "readme-assets", "api-floor-lockfile", "build", "tsc", "lint"]) assert.ok(id in cmd.checks, id);
+  const lint = r.json.data.commands.find((/** @type {any} */ c) => c.name === "lint");
+  assert.deepEqual(lint.checks["copy-error-pairing"].levels, ["PASS", "FAIL", "N/A"]);
+  assert.deepEqual(cmd.checks["copy-error-pairing"].levels, ["PASS", "WARN", "N/A"], "rx-lint reports a FAIL as a WARN");
   assert.equal(cmd.flags["--preset"].required, true);
   assert.equal(cmd.flags["--forbidden"].required, true);
 });

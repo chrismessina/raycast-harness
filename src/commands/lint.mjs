@@ -9,7 +9,7 @@
 // person reading decides. `rx gates` runs this as its report-only `rx-lint` step. One result per rule: PASS, or WARN (an
 // advisory rule) or FAIL (a defect rule) with every site in the details.
 
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, sep } from "node:path";
 import plugin from "../../eslint-plugin/index.mjs";
@@ -70,8 +70,10 @@ export async function run({ root: resolvedRoot, args, results }) {
     allowInlineConfig: false,
     overrideConfig: [{ ...plugin.configs.recommended, files: GLOBS, languageOptions: { parser, parserOptions: { ecmaFeatures: { jsx: true } } } }],
   });
+  // lintText, not lintFiles: with caching off, lintFiles deletes the extension's .eslintcache, which
+  // is in the payload `rx gates` fingerprints.
   /** @type {import("eslint").ESLint.LintResult[]} */
-  const reports = await eslint.lintFiles(files);
+  const reports = (await Promise.all(files.map((f) => eslint.lintText(readFileSync(f, "utf8"), { filePath: f })))).flat();
 
   /** @type {import("../verdict.mjs").Detail[]} */
   const unread = [];

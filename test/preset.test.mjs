@@ -163,6 +163,10 @@ test("preset check: capability comes from the registry's levels: a report rule m
     r = await rx(["preset", "check", bad, "--json"]);
     assert.equal(by(r)["preset-severity"].verdict, "FAIL");
     assert.match(by(r)["preset-severity"].details[0].text, /api-floor-lockfile.*FAILs on its own/);
+    // Two commands declare rx lint's ids: rx gates (WARN at most) and rx lint (FAIL). rx lint's must win.
+    const shared = variant(join(dir, "d"), (p) => { p.rules[1].bindings.push({ kind: "rx", check: "copy-error-pairing", coverage: "partial" }); });
+    r = await rx(["preset", "check", shared, "--json"]);
+    assert.equal(by(r)["preset-severity"].verdict, "FAIL", by(r)["preset-severity"].message);
     // N2: a check of another command that declares no levels is assumed able to FAIL, and the
     // message names the declaration that would allow the binding.
     const allChecks = Object.fromEntries(commands.flatMap((c) => [...Object.entries(c.checks), ...Object.values(c.subcommands).flatMap((s) => Object.entries(s.checks))]));

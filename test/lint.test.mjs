@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO, installLinter, rx } from "./helpers.mjs";
@@ -31,6 +31,14 @@ test("rx lint: a clean extension passes every rule", async () => {
     assert.equal(r.code, 0, r.stderr);
     assert.deepEqual([...new Set(r.json.results.map((x) => x.verdict))], ["PASS"]);
     assert.equal(r.json.data.files, 1);
+  } finally { done(); }
+});
+
+test("rx lint: the extension's own .eslintcache is left alone (ESLint.lintFiles deletes it when caching is off)", async () => {
+  const { dir, done } = extension({ "src/a.tsx": CLEAN, ".eslintcache": "[{}]" });
+  try {
+    assert.equal((await rx(["lint", "--extension-eslint", "--root", dir, "--json"])).code, 0);
+    assert.equal(readFileSync(join(dir, ".eslintcache"), "utf8"), "[{}]");
   } finally { done(); }
 });
 

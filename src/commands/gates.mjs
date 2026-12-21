@@ -95,9 +95,7 @@ export const spec = {
     ...scan.spec.checks,
     ...preflight.spec.checks,
     ...apiFloor.spec.checks,
-    // rx lint's own declarations, FAIL included: `rx preset check` reads one registry across commands,
-    // and here a FAIL only ever arrives as a WARN.
-    ...rxLint.spec.checks,
+    ...Object.fromEntries(Object.entries(rxLint.spec.checks ?? {}).map(([id, check]) => [id, { description: typeof check === "string" ? check : check.description, levels: ["PASS", "WARN", "N/A"] }])),
     "rx-lint": { description: "WARN when rx lint could not finish (no eslint 9 or parser installed, a file that does not parse); its rules' findings are reported under their own ids, a FAIL as a WARN, and never block the receipt", levels: ["WARN"] },
     "gates-fork-git": "the git on PATH is 2.55 or later, or ray's managed fork (~/.config/raycast/public-extensions-fork) has maintenance.auto false and gc.auto 0; otherwise FAIL, no receipt (the 2026-12-08 git storm: git before 2.55 piles up detached maintenance runs there)",
     "gates-tree-changed": "the payload, HEAD, publish range, preset and forbidden list are the same after the steps as before them (a build or lint that writes into the payload is a FAIL; no receipt)",
