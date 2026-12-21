@@ -216,7 +216,8 @@ export async function run({ args, root, results, log }) {
         t = { verdict: "WARN", message: `could not move the publish tag: ${(e instanceof Error ? e.message : String(e)).split(/\r?\n/)[0]}` };
       }
       if (t.moved) data.tag = t.moved;
-      record(t.verdict, current, t.message, t.details ?? []);
+      // One line whatever a path or git holds: a multi-line message is an ERROR in Results.add.
+      record(t.verdict, current, t.message.replace(/[\r\n]+/g, " "), t.details ?? []);
       return done("");
     };
 

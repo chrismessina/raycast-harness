@@ -1681,3 +1681,23 @@ test("post-merge-tag: a locked tag ref → WARN, and the push, the record and th
     assert.equal(await rev(fx, `${TAG}^{commit}`), old);
   });
 });
+
+test("post-merge-tag: a Store path with a newline is still a WARN, and the run still exits 0", async () => {
+  await withFixture({ key: "registered", upstream: { "a\nb.md": "only upstream\n" } }, async (fx) => {
+    const old = await tagAt(fx);
+    const r = await pm(fx, APPLY);
+    assert.equal(tagStep(r).verdict, "WARN", r.stdout);
+    assert.match(tagStep(r).message, /a b\.md is missing/);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(await rev(fx, `${TAG}^{commit}`), old);
+  });
+});
+
+test("post-merge-tag: in a monorepo the match reads the extension's own directory, and the tag moves", async () => {
+  await withFixture({ key: "registered", mono: true }, async (fx) => {
+    await tagAt(fx);
+    const r = await pm(fx, APPLY);
+    assert.equal(tagStep(r).verdict, "PASS", r.stdout);
+    assert.equal(await rev(fx, `${TAG}^{commit}`), await rev(fx, "HEAD"));
+  });
+});
