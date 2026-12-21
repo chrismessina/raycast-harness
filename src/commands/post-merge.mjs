@@ -2,7 +2,7 @@
 // raycast/extensions merges this extension's PR, adopt what raycastbot rewrote on the PR branch
 // before the squash (the {PR_MERGE_DATE} stamp, recompressed PNGs) in one signed commit, and push it.
 //
-// The run is a sequence of seven steps, each with its own check id, emitted on every run:
+// The run is a sequence of eight steps, each with its own check id, emitted on every run:
 //   1 post-merge-pr        the PR is this extension's and merged            src/post-merge/github.mjs
 //   2 post-merge-rewrites  raycastbot's trailing commits, the adoption set  src/post-merge/github.mjs
 //   3 post-merge-adopt     each path's sides decided by the outcome table   src/post-merge/decide.mjs
@@ -11,6 +11,7 @@
 //                          Install under git's index lock                   src/post-merge/install.mjs
 //   6 post-merge-push      the cleanup commit to the upstream's single URL  src/post-merge/push.mjs
 //   7 post-merge-record    does the destination hold the merged content?    src/post-merge/record.mjs
+//   8 post-merge-tag       move the tag ray reads to the cleanup commit     src/post-merge/tag.mjs
 //
 // Writes, without --dry-run (the documented payload exception, docs/commands.md §1): the adopted
 // blobs, a tree and the signed commit into the object database (validate phase: unreachable until
@@ -37,11 +38,12 @@ import { cleanupSubject, planPush, push, qualifyHead, resolveDestination, shownU
 import { destinationHolds, remotelessHolds, removeRecord, writeRecord } from "../post-merge/record.mjs";
 import { currentBranch, headCommit, localRepo, operationInProgress } from "../post-merge/sides.mjs";
 import { checkSigning } from "../post-merge/signing.mjs";
+import { moveTag, storeView } from "../post-merge/tag.mjs";
 
 export { _setInstallStopForTests } from "../post-merge/install.mjs";
 export { _setBeforeSignForTests } from "../post-merge/commit.mjs";
 
-const STEPS = /** @type {const} */ (["post-merge-pr", "post-merge-rewrites", "post-merge-adopt", "post-merge-signing", "post-merge-commit", "post-merge-push", "post-merge-record"]);
+const STEPS = /** @type {const} */ (["post-merge-pr", "post-merge-rewrites", "post-merge-adopt", "post-merge-signing", "post-merge-commit", "post-merge-push", "post-merge-record", "post-merge-tag"]);
 /** @typedef {typeof STEPS[number]} Step */
 
 /** @type {import("../cli.mjs").CommandSpec} */
@@ -61,11 +63,12 @@ export const spec = {
   checks: {
     "post-merge-pr": { description: "the PR's head is ext/<name> and it merged (N/A when open or closed unmerged)", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-rewrites": { description: "raycastbot's trailing commits on the PR branch modified or added only files inside the extension", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
-    "post-merge-adopt": { description: "every rewritten path is SUPERSEDED, ALREADY, ADOPT or STAMP under the outcome table", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
+    "post-merge-adopt": { description: "every rewritten path is `SUPERSEDED`, `ALREADY`, `ADOPT` or `STAMP` under the outcome table", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-signing": { description: "the rx signing key exists and is registered on GitHub as a signing key", levels: ["PASS", "FAIL", "WARN", "N/A", "ERROR"] },
     "post-merge-commit": { description: "the signed cleanup commit, installed under git's index lock (under --dry-run, the planned one)", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-push": { description: "the cleanup commit goes to the branch's single upstream URL as a one-commit fast-forward", levels: ["PASS", "WARN", "N/A", "ERROR"] },
     "post-merge-record": { description: "the destination branch holds raycastbot's merged content, or what a later release put over it, for every rewritten file; recorded as complete", levels: ["PASS", "N/A", "ERROR"] },
+    "post-merge-tag": { description: "the tag ray reads before a submission moves to the cleanup commit once that commit holds every file the Store has (never FAIL or ERROR: it runs after the record)", levels: ["PASS", "WARN", "N/A"] },
   },
   data: {
     pr: "int — the pull request number used",
@@ -73,11 +76,12 @@ export const spec = {
     mergeCommit: "string | null",
     branch: "string | null",
     rewrites: "[{ sha, files: string[] }] — raycastbot's trailing commits and the extension-relative files each changed",
-    files: "[{ path, outcome: ADOPT | STAMP | ALREADY | SUPERSEDED | FAIL, pre: string | null, post, head: string | null, index: string | null, work: string | null, reason: string | null }] — path extension-relative; the side values are blob ids",
+    files: "[{ path, outcome: `ADOPT` | `STAMP` | `ALREADY` | `SUPERSEDED` | `FAIL`, pre: string | null, post, head: string | null, index: string | null, work: string | null, reason: string | null }] — path extension-relative; the side values are blob ids",
     signingKey: "{ path, created: boolean, registered: boolean | null } | null",
     commit: "string | null — the cleanup commit this run made",
     pushed: "{ remote, branch } | null — the remote name and the merge ref pushed",
     record: "{ outcome: \"complete\", at } | null — the cleanup record this run wrote",
+    tag: "{ name, from, to } | null — the tag this run moved, with its old and new commits",
     dryRun: "boolean",
   },
 };
@@ -100,6 +104,7 @@ export async function run({ args, root, results, log }) {
     commit: /** @type {string | null} */ (null),
     pushed: /** @type {{ remote: string, branch: string } | null} */ (null),
     record: /** @type {{ outcome: "complete", at: string } | null} */ (null),
+    tag: /** @type {{ name: string, from: string, to: string } | null} */ (null),
     dryRun,
   };
   /** @type {Set<string>} */
@@ -163,11 +168,11 @@ export async function run({ args, root, results, log }) {
     if (plan.stop) return done(plan.stop);
 
     // 7. The record, on every run that got past step 5, however the push went.
-    const settle = async () => {
+    const recordStep = async () => {
       current = "post-merge-record";
       if (dryRun) {
         record("N/A", current, "dry run writes no record");
-        return done("");
+        return;
       }
       const { rows } = plan;
       /** @type {{ holds: true } | { holds: false, why: string }} */
@@ -186,12 +191,30 @@ export async function run({ args, root, results, log }) {
       }
       if (!held.holds) {
         record("N/A", current, held.why);
-        return done("");
+        return;
       }
       const at = new Date().toISOString();
       await writeRecord(dir, { pr: n, mergeCommit: /** @type {string} */ (pull.mergeSha), outcome: "complete", at });
       data.record = { outcome: "complete", at };
       record("PASS", current, `complete: ${complete}`);
+      return;
+    };
+
+    // 8. The tag, after the record, so it never stops the push or the record; it only WARNs.
+    const settle = async () => {
+      await recordStep();
+      current = "post-merge-tag";
+      const head = await headCommit(repo.top);
+      const target = cleanup?.sha ? { sha: cleanup.sha, base: cleanup.sha, plain: false } : cleanup ? { sha: null, base: cleanup.parent, plain: false } : { sha: head, base: head, plain: true };
+      /** @type {import("../post-merge/tag.mjs").TagResult} */
+      let t;
+      try {
+        t = await moveTag({ top: repo.top, prefix: repo.prefix, name, n, store: plan.store, rows: plan.rows, target, dryRun });
+      } catch (e) {
+        t = { verdict: "WARN", message: `could not move the publish tag: ${(e instanceof Error ? e.message : String(e)).split(/\r?\n/)[0]}` };
+      }
+      if (t.moved) data.tag = t.moved;
+      record(t.verdict, current, t.message, t.details ?? []);
       return done("");
     };
 
@@ -249,11 +272,11 @@ export async function run({ args, root, results, log }) {
  * plan, for the HEAD qualification of a run that commits nothing.
  * @param {{ top: string, prefix: string, name: string, cacheRoot: string | null, paths: import("../post-merge/github.mjs").RewritePath[], n: number, mergeSha: string, dryRun: boolean,
  *   data: any, record: Record, setCurrent: (id: Step) => void }} o
- * @returns {Promise<{ stop: string | null, cleanup: { sha: string | null, parent: string } | null, rows: PathPlan[] }>}
+ * @returns {Promise<{ stop: string | null, cleanup: { sha: string | null, parent: string } | null, rows: PathPlan[], store: Map<string, import("../post-merge/tag.mjs").Entry> | null }>}
  */
 async function adoptAndCommit({ top, prefix, name, cacheRoot, paths, n, mergeSha, dryRun, data, record, setCurrent }) {
   /** @param {string} stop */
-  const stopped = (stop) => ({ stop, cleanup: null, rows: /** @type {PathPlan[]} */ ([]) });
+  const stopped = (stop) => ({ stop, cleanup: null, rows: /** @type {PathPlan[]} */ ([]), store: null });
 
   // 3. Adopt.
   const op = await operationInProgress(top);
@@ -272,6 +295,8 @@ async function adoptAndCommit({ top, prefix, name, cacheRoot, paths, n, mergeSha
   /** @type {PathPlan[]} */
   const rows = [];
   for (const p of paths) rows.push(await decidePath({ top, prefix, cacheRoot, name }, p));
+  // Step 8 reads what ray would copy from the Store now, under the same lock as the decisions above.
+  const store = cacheRoot ? await storeView(cacheRoot, name) : null;
   data.files = rows.map((r) => ({ path: r.path, outcome: r.outcome, pre: r.pre?.blob ?? null, post: r.post.blob, head: r.head?.blob ?? null, index: r.index?.blob ?? null, work: r.work?.blob ?? null, reason: r.reason }));
   const details = rows.flatMap((r) => [
     { file: r.path, text: r.outcome === "FAIL" ? `FAIL: ${r.reason}` : r.outcome },
@@ -291,7 +316,7 @@ async function adoptAndCommit({ top, prefix, name, cacheRoot, paths, n, mergeSha
   if (commit.length === 0) {
     record("N/A", "post-merge-signing", "nothing to commit");
     record("N/A", "post-merge-commit", "nothing to commit");
-    return { stop: null, cleanup: null, rows };
+    return { stop: null, cleanup: null, rows, store };
   }
   setCurrent("post-merge-signing");
   const signing = await checkSigning({ top, dryRun });
@@ -305,7 +330,7 @@ async function adoptAndCommit({ top, prefix, name, cacheRoot, paths, n, mergeSha
   const message = commitMessage({ n, name, mergeSha, paths: commit.map((r) => r.repoPath) });
   if (dryRun || tree === null) {
     record("PASS", "post-merge-commit", `would commit on ${branch}: ${commit.length} file(s)`, message.split("\n").map((text) => ({ text })));
-    return { stop: null, cleanup: { sha: null, parent: oldHead }, rows };
+    return { stop: null, cleanup: { sha: null, parent: oldHead }, rows, store };
   }
   const sha = await sign({ top, tree, oldHead, privateKey: /** @type {string} */ (signing.privateKey), message });
   const installed = await install({ top, branch, oldHead, commitSha: sha, n, commit });
@@ -315,7 +340,7 @@ async function adoptAndCommit({ top, prefix, name, cacheRoot, paths, n, mergeSha
   }
   data.commit = sha;
   record("PASS", "post-merge-commit", `committed ${sha.slice(0, 7)} on ${branch}: ${commit.length} file(s)`, commit.map((r) => ({ file: r.repoPath, text: r.outcome })));
-  return { stop: null, cleanup: { sha, parent: oldHead }, rows };
+  return { stop: null, cleanup: { sha, parent: oldHead }, rows, store };
 }
 
 /**

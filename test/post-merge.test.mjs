@@ -28,7 +28,7 @@ const BASE = "d3".repeat(20);
 const USER = "a1".repeat(20);
 const BOT = "b2".repeat(20);
 const USER2 = "f5".repeat(20);
-const STEPS = ["post-merge-pr", "post-merge-rewrites", "post-merge-adopt", "post-merge-signing", "post-merge-commit", "post-merge-push", "post-merge-record"];
+const STEPS = ["post-merge-pr", "post-merge-rewrites", "post-merge-adopt", "post-merge-signing", "post-merge-commit", "post-merge-push", "post-merge-record", "post-merge-tag"];
 
 /** An 8-bit RGBA PNG. @param {[number, number, number, number]} [pixel] */
 function png(pixel = [200, 100, 50, 255]) {
@@ -1572,5 +1572,116 @@ test("shownUrl: credentials in a push URL never reach a message", async () => {
     await g(fx.top, ["config", "remote.origin.pushurl", `file://me:ghp_secret@localhost${fx.bare}`]);
     const r = await pm(fx, APPLY);
     assert.equal(r.stdout.includes("ghp_secret"), false, r.stdout);
+  });
+});
+
+// ---- post-merge-tag: the tag ray reads before a submission moves to the cleanup commit --------
+
+const TAG = `__raycast_latest_publish_ext/${NAME}__`;
+/** Tag HEAD the way ray does (annotated), or lightweight. @param {{ top: string }} fx @param {string} [at] */
+async function tagAt(fx, at = "HEAD", annotated = true) {
+  await g(fx.top, annotated ? ["tag", "-a", TAG, "-m", "Used by the Ray CLI", at] : ["tag", TAG, at]);
+  return rev(fx, `${TAG}^{commit}`);
+}
+/** @param {any} r */
+const tagStep = (r) => r.by["post-merge-tag"];
+
+test("post-merge-tag: apply moves an annotated or lightweight tag to the cleanup commit, annotated, naming the old target", async () => {
+  for (const annotated of [true, false]) {
+    await withFixture({ key: "registered" }, async (fx) => {
+      const old = await tagAt(fx, "HEAD", annotated);
+      const r = await pm(fx, APPLY);
+      assert.equal(r.code, 0, r.stdout);
+      const head = await rev(fx, "HEAD");
+      assert.equal(tagStep(r).verdict, "PASS", r.stdout);
+      assert.equal(tagStep(r).message, `moved the publish tag from ${old.slice(0, 7)} to ${head.slice(0, 7)}; run rx gates again, since the receipt names the old tag`);
+      assert.equal(await rev(fx, `${TAG}^{commit}`), head);
+      assert.equal((await g(fx.top, ["cat-file", "-t", TAG])).stdout, "tag");
+      assert.match((await g(fx.top, ["cat-file", "-p", TAG])).stdout, new RegExp(`rx post-merge #${N}: moved from ${old}`));
+      assert.deepEqual(r.data.tag, { name: TAG, from: old, to: head });
+      assert.equal(r.by["post-merge-record"].verdict, "PASS");
+    });
+  }
+});
+
+test("post-merge-tag: a dry run would move it to the planned cleanup commit and writes nothing", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const old = await tagAt(fx);
+    const before = await snapshot(fx.top);
+    const r = await pm(fx);
+    assert.equal(tagStep(r).verdict, "PASS", r.stdout);
+    assert.equal(tagStep(r).message, `would move the publish tag from ${old.slice(0, 7)} to the planned cleanup commit`);
+    assert.equal(r.data.tag, null);
+    assert.deepEqual(await snapshot(fx.top), before);
+  });
+});
+
+test("post-merge-tag: a cleanup that does not match the Store, a symlink or a filter on a Store path → WARN, tag unchanged", async () => {
+  /** @type {Array<[string, any, (fx: any) => Promise<void>, RegExp]>} */
+  const cases = [
+    ["Store-only file", { upstream: { "extra.md": "only upstream\n" } }, async () => {}, /extra\.md/],
+    ["symlink", {}, async (fx) => {
+      rmSync(join(fx.top, "src", "index.tsx"));
+      symlinkSync("../README.md", join(fx.top, "src", "index.tsx"));
+      await g(fx.top, ["add", "src/index.tsx"]);
+      await g(fx.top, ["commit", "-q", "-m", "a link"]);
+      await g(fx.top, ["push", "-q", "origin", "main"]);
+    }, /src\/index\.tsx/],
+    ["filter", {}, async (fx) => {
+      await g(fx.top, ["config", "filter.upper.clean", "tr a-z A-Z"]);
+      write(fx.top, { ".git/info/attributes": "src/index.tsx filter=upper\n" });
+    }, /src\/index\.tsx.*(conversion|filter)/],
+  ];
+  for (const [label, o, setup, why] of cases) {
+    await withFixture({ key: "registered", ...o }, async (fx) => {
+      await setup(fx);
+      const old = await tagAt(fx);
+      const r = await pm(fx, APPLY);
+      assert.equal(tagStep(r).verdict, "WARN", `${label}: ${r.stdout}`);
+      assert.match(tagStep(r).message, why, label);
+      assert.match(tagStep(r).message, new RegExp(`the publish tag stays at ${old.slice(0, 7)}$`), label);
+      assert.equal(await rev(fx, `${TAG}^{commit}`), old, label);
+      assert.equal(r.code, 0, `${label}: ${r.stdout}`);
+    });
+  }
+});
+
+test("post-merge-tag: a tag that is not an ancestor → WARN; one that already matches, or none → N/A", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const side = (await g(fx.top, ["commit-tree", "-m", "unrelated", `${await rev(fx, "HEAD")}^{tree}`])).stdout;
+    await tagAt(fx, side);
+    const r = await pm(fx, APPLY);
+    assert.equal(tagStep(r).verdict, "WARN", r.stdout);
+    assert.equal(tagStep(r).message, `the publish tag (${side.slice(0, 7)}) is not an ancestor of ${(await rev(fx, "HEAD")).slice(0, 7)}; not moved`);
+    assert.equal(await rev(fx, `${TAG}^{commit}`), side);
+  });
+  await withFixture({ key: "registered" }, async (fx) => {
+    await commit(fx.top, { "CHANGELOG.md": POST_CL, "metadata/x-1.png": POST_PNG }, "adopted by hand");
+    const at = await tagAt(fx);
+    const r = await pm(fx, APPLY);
+    assert.equal(tagStep(r).verdict, "N/A", r.stdout);
+    assert.equal(tagStep(r).message, "the publish tag already matches the published copy");
+    assert.equal(await rev(fx, `${TAG}^{commit}`), at);
+  });
+  await withFixture({ key: "registered" }, async (fx) => {
+    const r = await pm(fx, APPLY);
+    assert.equal(tagStep(r).verdict, "N/A", r.stdout);
+    assert.equal(tagStep(r).message, "no publish tag");
+  });
+});
+
+test("post-merge-tag: a locked tag ref → WARN, and the push, the record and the exit code are unaffected", async () => {
+  await withFixture({ key: "registered" }, async (fx) => {
+    const old = await tagAt(fx);
+    const lock = join(fx.top, ".git", "refs", "tags", `${TAG}.lock`);
+    mkdirSync(join(lock, ".."), { recursive: true });
+    writeFileSync(lock, "");
+    const r = await pm(fx, APPLY);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(tagStep(r).verdict, "WARN", r.stdout);
+    assert.match(tagStep(r).message, /^could not move the publish tag: /);
+    assert.equal(r.by["post-merge-push"].verdict, "PASS");
+    assert.equal(r.by["post-merge-record"].verdict, "PASS");
+    assert.equal(await rev(fx, `${TAG}^{commit}`), old);
   });
 });

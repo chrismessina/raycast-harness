@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `rx post-merge` moves the publish tag to its cleanup commit, so the next submission passes ray's contributions check.
+
 ## 0.8.1
 
 ### Fixed
