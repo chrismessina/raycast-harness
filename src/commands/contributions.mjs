@@ -341,13 +341,14 @@ async function hashAsPath(cwd, path, file) {
 /**
  * Whether `blob` is the content of `path` in some commit of HEAD's history: then ours already went
  * through the published version, so it supersedes it. `--full-history` keeps every parent of a
- * merge (default simplification follows only a TREESAME one) and `-m` diffs each merge against each
+ * merge (default simplification follows only a TREESAME one) and `--diff-merges=separate` (never the
+ * user's log.diffMerges setting) diffs each merge against each
  * parent, so a version that only a merge resolution created is found too (Codex R1-02). Otherwise the published copy is newer than
  * ours or someone else's (a later release, a contributor's PR).
  * @param {string} cwd extension root @param {string} path extension-relative @param {string} blob
  */
 async function inOurHistory(cwd, path, blob) {
-  const r = await git(["--literal-pathspecs", "log", "-1", "--full-history", "-m", "--format=%H", `--find-object=${blob}`, "HEAD", "--", path], { cwd, allowFail: true });
+  const r = await git(["--literal-pathspecs", "log", "-1", "--full-history", "--diff-merges=separate", "--format=%H", `--find-object=${blob}`, "HEAD", "--", path], { cwd, allowFail: true });
   return r.code === 0 && r.stdout.trim() !== "";
 }
 

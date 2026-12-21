@@ -430,6 +430,7 @@ test("the history check sees a version a merge created, behind a later merge tha
     await commit(repo, { "src/a.ts": resolved }, "Pull contributions");
     await g(repo, ["checkout", "-q", "main"]);
     assert.equal(await startMerge(repo, "theirs"), 1);
+    await g(repo, ["config", "log.diffMerges", "off"]); // a user setting must not hide merge diffs (R2)
     const published = join(dir, "published");
     write(published, { ...base, "src/a.ts": resolved });
     const r = await rx(["contributions", "--published", published, "--json"], { cwd: repo });
