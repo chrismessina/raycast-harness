@@ -1,6 +1,6 @@
 {
   "command": ["gates", "--preset", "test/fixtures/gates/preset.json", "--forbidden", "test/fixtures/gates/forbidden.txt"],
-  "note": "A clean, unpublished extension built by test/gates-helpers.mjs buildGated(), with the GitHub transport offline (greptile-rules WARNs and gates continues on the shipped rules). Verdicts named here must hold; every other result must be PASS, WARN or N/A.",
+  "note": "A clean, unpublished extension built by test/gates-helpers.mjs buildGated(), with the GitHub transport offline (greptile-rules WARNs and gates continues on the shipped rules) and no eslint installed (rx-lint WARNs). Verdicts named here must hold; every other result must be PASS, WARN or N/A.",
   "verdicts": {
     "greptile-rules": "WARN",
     "stale": "N/A",
@@ -17,8 +17,9 @@
     "gates-rules-changed": "PASS",
     "build": "PASS",
     "tsc": "PASS",
-    "lint": "PASS"
+    "lint": "PASS",
+    "rx-lint": "WARN"
   },
-  "steps": ["greptile-rules", "stale", "scan", "preflight", "api-floor", "build", "tsc", "lint"],
+  "steps": ["greptile-rules", "stale", "scan", "preflight", "api-floor", "build", "tsc", "lint", "rx-lint"],
   "exit": 0
 }

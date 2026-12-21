@@ -1,10 +1,13 @@
 # Changelog
 
-## 0.8.3
+## Unreleased
 
 ### New
 
 - `rx lint` runs rx's ESLint rules on an extension, with new warnings for long toasts, crowded rows, forgetful dropdowns and missing empty views.
+- `rx gates` runs `rx lint` as its last step, `rx-lint`, and reports every finding as a WARN that never blocks the receipt.
+
+## 0.8.3
 
 ### Fixed
 

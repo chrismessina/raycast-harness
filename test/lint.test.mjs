@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { REPO, rx } from "./helpers.mjs";
+import { REPO, installLinter, rx } from "./helpers.mjs";
 
 // `rx lint` (docs/commands.md § rx lint), end to end. The fixture extension borrows this repo's
-// eslint, and a stub parser that hands JSX to espree stands in for @typescript-eslint/parser.
+// eslint, and a stub parser that hands JSX to espree stands in for @typescript-eslint/parser
+// (installLinter, test/helpers.mjs).
 
 /** @param {Record<string, string>} files @param {{ eslint?: boolean, parser?: boolean }} [opts] */
 function extension(files, { eslint = true, parser = true } = {}) {
@@ -17,15 +18,7 @@ function extension(files, { eslint = true, parser = true } = {}) {
     mkdirSync(join(dir, name, ".."), { recursive: true });
     writeFileSync(join(dir, name), text);
   }
-  const mods = join(dir, "node_modules");
-  mkdirSync(join(mods, "@typescript-eslint", "parser"), { recursive: true });
-  if (eslint) symlinkSync(join(REPO, "node_modules", "eslint"), join(mods, "eslint"));
-  if (parser) {
-    writeFileSync(join(mods, "@typescript-eslint", "parser", "package.json"), '{"name":"@typescript-eslint/parser","version":"0.0.0","main":"index.js"}');
-    writeFileSync(join(mods, "@typescript-eslint", "parser", "index.js"),
-      `const espree = require(${JSON.stringify(join(REPO, "node_modules", "espree"))});\n` +
-      "exports.parseForESLint = (code, o) => ({ ast: espree.parse(code, { ...o, ecmaVersion: 2024, sourceType: 'module', ecmaFeatures: { jsx: true }, loc: true, range: true, tokens: true, comment: true }) });\n");
-  }
+  installLinter(dir, { eslint, parser });
   return { dir, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 

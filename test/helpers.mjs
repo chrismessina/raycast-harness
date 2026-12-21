@@ -1,6 +1,6 @@
 // Shared test helpers: temp dirs, fake extensions, running the CLI in-process or as a child.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -111,4 +111,20 @@ export function rxProcess(argv, opts = {}) {
       resolve({ code, stdout: String(stdout), stderr: String(stderr) });
     });
   });
+}
+
+/**
+ * Give an extension the linter `rx lint` loads: this repo's eslint, and a stub
+ * `@typescript-eslint/parser` that hands JSX to espree.
+ * @param {string} root @param {{ eslint?: boolean, parser?: boolean }} [opts]
+ */
+export function installLinter(root, { eslint = true, parser = true } = {}) {
+  const mods = join(root, "node_modules");
+  mkdirSync(join(mods, "@typescript-eslint", "parser"), { recursive: true });
+  if (eslint) symlinkSync(join(REPO, "node_modules", "eslint"), join(mods, "eslint"));
+  if (!parser) return;
+  writeFileSync(join(mods, "@typescript-eslint", "parser", "package.json"), '{"name":"@typescript-eslint/parser","version":"0.0.0","main":"index.js"}');
+  writeFileSync(join(mods, "@typescript-eslint", "parser", "index.js"),
+    `const espree = require(${JSON.stringify(join(REPO, "node_modules", "espree"))});\n` +
+    "exports.parseForESLint = (code, o) => ({ ast: espree.parse(code, { ...o, ecmaVersion: 2024, sourceType: 'module', ecmaFeatures: { jsx: true }, loc: true, range: true, tokens: true, comment: true }) });\n");
 }

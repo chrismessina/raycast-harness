@@ -7,6 +7,7 @@
 
 import { FINGERPRINT_FIELDS } from "../fingerprint.mjs";
 import * as apiFloor from "../commands/api-floor.mjs";
+import * as rxLint from "../commands/lint.mjs";
 import * as preflight from "../commands/preflight.mjs";
 import { REQUIRED_STEPS } from "../commands/gates.mjs";
 import { EFFECTS, parseEntries } from "./entries.mjs";
@@ -23,6 +24,7 @@ export const STEP_RESULT_IDS = {
   build: (id) => id === "build",
   tsc: (id) => id === "tsc",
   lint: (id) => id === "lint",
+  "rx-lint": (id) => id === "rx-lint" || id in (rxLint.spec.checks ?? {}),
 };
 
 /** @param {unknown} v */

@@ -4,8 +4,9 @@
 // It uses the extension's own `eslint` and `@typescript-eslint/parser` (both come with
 // `@raycast/eslint-config`), so it runs code from the extension's node_modules, as `npm run lint`
 // would. Like `--extension-typescript` (src/typescript.mjs), that is opt-in: without
-// `--extension-eslint` nothing is loaded and the command is ERROR tooling. The extension's ESLint config is not loaded and its `eslint-disable` comments are not
-// honored: rx reports, and the person reading decides. One result per rule: PASS, or WARN (an
+// `--extension-eslint` nothing is loaded and the command is ERROR tooling. The extension's ESLint
+// config is not loaded and its `eslint-disable` comments are not honored: rx reports, and the
+// person reading decides. `rx gates` runs this as its report-only `rx-lint` step. One result per rule: PASS, or WARN (an
 // advisory rule) or FAIL (a defect rule) with every site in the details.
 
 import { readdirSync } from "node:fs";

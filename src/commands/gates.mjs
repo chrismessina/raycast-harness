@@ -19,6 +19,9 @@
 //   4. `npm run build` → `npx --no-install tsc --noEmit` → `npm run lint` (build first: it
 //      generates raycast-env.d.ts, which tsc needs; Q1). Missing local tooling → ERROR tooling;
 //      nothing is ever installed.
+//      Then rx-lint: `rx lint --extension-eslint` in-process, report-only (reportOnly below). Every
+//      finding, and a run that could not finish, is a WARN: most extensions still hold findings and
+//      there is no way yet to accept an exception, so a FAIL here would block releases on them.
 //   5. fingerprint the tree (src/fingerprint.mjs), check that the Greptile rules in use are still
 //      the snapshot step 2 stamped (gates-rules-changed: another `rx greptile update` may have
 //      installed a copy meanwhile; run synchronously right before the write, after the last
@@ -50,11 +53,12 @@ import { Results } from "../verdict.mjs";
 import { blocked, runStep } from "../audit/step.mjs";
 import * as apiFloor from "./api-floor.mjs";
 import * as preflight from "./preflight.mjs";
+import * as rxLint from "./lint.mjs";
 import * as scan from "./scan.mjs";
 import * as stale from "./stale.mjs";
 
 /** The steps a receipt must hold, in run order. `rx guard` requires every one. */
-export const REQUIRED_STEPS = /** @type {const} */ (["greptile-rules", "stale", "scan", "preflight", "api-floor", "build", "tsc", "lint"]);
+export const REQUIRED_STEPS = /** @type {const} */ (["greptile-rules", "stale", "scan", "preflight", "api-floor", "build", "tsc", "lint", "rx-lint"]);
 
 /** How long the greptile-rules step may take as a whole before gates continues on the copy in use. */
 export const GREPTILE_RULES_DEADLINE_MS = 30_000;
@@ -76,7 +80,7 @@ export const TREE_FIELDS = /** @type {const} */ (["payload", "head", "publishRan
 /** @type {import("../cli.mjs").CommandSpec} */
 export const spec = {
   name: "gates",
-  summary: "keep the Greptile rules current, run stale → scan → preflight → api-floor → build → tsc → lint and write the receipt rx guard requires",
+  summary: "keep the Greptile rules current, run stale → scan → preflight → api-floor → build → tsc → lint → rx-lint and write the receipt rx guard requires",
   root: "required",
   flags: {
     "--root": { type: "string", value: "<dir>", help: "extension root" },
@@ -91,6 +95,10 @@ export const spec = {
     ...scan.spec.checks,
     ...preflight.spec.checks,
     ...apiFloor.spec.checks,
+    // rx lint's own declarations, FAIL included: `rx preset check` reads one registry across commands,
+    // and here a FAIL only ever arrives as a WARN.
+    ...rxLint.spec.checks,
+    "rx-lint": { description: "WARN when rx lint could not finish (no eslint 9 or parser installed, a file that does not parse); its rules' findings are reported under their own ids, a FAIL as a WARN, and never block the receipt", levels: ["WARN"] },
     "gates-fork-git": "the git on PATH is 2.55 or later, or ray's managed fork (~/.config/raycast/public-extensions-fork) has maintenance.auto false and gc.auto 0; otherwise FAIL, no receipt (the 2026-12-08 git storm: git before 2.55 piles up detached maintenance runs there)",
     "gates-tree-changed": "the payload, HEAD, publish range, preset and forbidden list are the same after the steps as before them (a build or lint that writes into the payload is a FAIL; no receipt)",
     "gates-rules-changed": { description: "the Greptile rules in use when the receipt is written are the snapshot the greptile-rules step reported and stamped (FAIL, no receipt, when another rx greptile update installed a copy while gates ran; ERROR when the rules can no longer be loaded)", levels: ["PASS", "FAIL", "ERROR"] },
@@ -119,6 +127,21 @@ export function firstErrorLines(stderr, stdout) {
   const lines = `${stderr}\n${stdout}`.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
   const out = lines.slice(0, DETAIL_LINES).map((text) => ({ text }));
   if (lines.length > DETAIL_LINES) out.push({ text: `… ${lines.length - DETAIL_LINES} more line(s)` });
+  return out;
+}
+
+/**
+ * rx lint's results as gates reports them: a FAIL becomes a WARN under the same id, an ERROR a
+ * WARN `rx-lint`, everything else is unchanged.
+ * @param {import("../verdict.mjs").Results} results
+ */
+function reportOnly(results) {
+  const out = new Results();
+  for (const { verdict, id, message, details } of results.items) {
+    if (verdict === "FAIL") out.warn(id, `${message}; rx lint FAILs this rule, rx gates only reports it`, details);
+    else if (verdict === "ERROR") out.warn("rx-lint", `rx lint did not finish: ${message}`, details);
+    else out.add(verdict, id, message, details);
+  }
   return out;
 }
 
@@ -371,6 +394,9 @@ export async function run(ctx) {
     await toolStep(name, root, r, env, log);
     record(name, r);
   }
+
+  const rxLintRun = await runStep(rxLint, ctx, { root, flags: { "--root": root, "--extension-eslint": true } });
+  record("rx-lint", reportOnly(rxLintRun.results));
 
   // The git ray's submission will run in its managed fork (src/fork-git.mjs).
   const forkGit = forkGitVerdict(await readForkGit());

@@ -10,11 +10,11 @@ import { join } from "node:path";
 import { REQUIRED_STEPS, firstErrorLines } from "../src/commands/gates.mjs";
 import { FINGERPRINT_FIELDS } from "../src/fingerprint.mjs";
 import { FIX, buildGated, byId, gates, stateDir, withGatedEnv } from "./gates-helpers.mjs";
-import { rx } from "./helpers.mjs";
+import { installLinter, rx } from "./helpers.mjs";
 
 const EXPECTED = JSON.parse(readFileSync(join(FIX, "expected.json"), "utf8"));
 
-test("gates: a clean unpublished run matches expected.json, runs the eight steps in order and writes the receipt", async () => {
+test("gates: a clean unpublished run matches expected.json, runs every step in order and writes the receipt", async () => {
   await withGatedEnv(async (dir) => {
     const { root } = await buildGated(dir);
     const r = await gates(root);
@@ -79,7 +79,7 @@ test("gates: a FAIL in any step leaves no receipt and deletes the previous one b
     assert.equal(by.tsc.verdict, "PASS");
     assert.equal(r.json.data.receipt, null);
     assert.ok(!existsSync(receiptPath), "the stale receipt was deleted at the start and nothing replaced it");
-    assert.deepEqual(r.json.data.steps.map((/** @type {any} */ s) => [s.name, s.exit]).slice(-3), [["build", 0], ["tsc", 0], ["lint", 1]]);
+    assert.deepEqual(r.json.data.steps.map((/** @type {any} */ s) => [s.name, s.exit]).slice(-4), [["build", 0], ["tsc", 0], ["lint", 1], ["rx-lint", 0]]);
   });
 });
 
@@ -124,6 +124,44 @@ test("gates: missing local tooling is ERROR tooling (never installed), and no re
     chmodSync(join(root, "package.json"), 0o644);
     const r3 = await gates(root);
     assert.ok(r3.json.results.some((/** @type {any} */ x) => x.id === "tooling" && /no "lint" script/.test(x.message)), r3.stdout);
+  });
+});
+
+/** An index the stub parser of installLinter can read (no TypeScript syntax). */
+const PLAIN = 'import { getPreferenceValues } from "@raycast/api";\nexport const p = getPreferenceValues();\n';
+
+test("gates: rx-lint reports a defect rule's findings as a WARN with their sites, and the receipt is still written", async () => {
+  await withGatedEnv(async (dir) => {
+    const { root } = await buildGated(dir, { src: PLAIN, files: { "src/view.tsx": 'showToast({ style: Toast.Style.Failure, title: "Failed" });\nexport default () => <List isLoading>{rows}</List>;\n' } });
+    installLinter(root);
+    const alone = await rx(["lint", "--extension-eslint", "--root", root, "--json"]);
+    assert.equal(byId(alone)["copy-error-pairing"].verdict, "FAIL", "rx lint on its own still FAILs it");
+    const r = await gates(root);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    const by = byId(r);
+    assert.equal(by["copy-error-pairing"].verdict, "WARN");
+    assert.match(by["copy-error-pairing"].message, /^1 finding; rx lint FAILs this rule, rx gates only reports it$/);
+    assert.deepEqual([by["copy-error-pairing"].details[0].file, by["copy-error-pairing"].details[0].line], ["src/view.tsx", 1]);
+    assert.equal(by["list-needs-empty-view"].message, "1 finding", "an advisory WARN is passed through unchanged");
+    assert.equal(by["toast-copy-length"].verdict, "PASS");
+    assert.equal(by["rx-lint"], undefined, "the step-level WARN is only for a run that did not finish");
+    const receipt = JSON.parse(readFileSync(join(await stateDir(root), "receipt.json"), "utf8"));
+    assert.ok(receipt.results.some((/** @type {any} */ x) => x.id === "copy-error-pairing" && x.verdict === "WARN"));
+  });
+});
+
+test("gates: a file rx-lint cannot parse is a WARN naming it, beside the rules' results", async () => {
+  await withGatedEnv(async (dir) => {
+    const { root } = await buildGated(dir, { src: PLAIN, files: { "src/view.tsx": "const = ;\n" } });
+    installLinter(root);
+    const r = await gates(root);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    const by = byId(r);
+    assert.equal(by["rx-lint"].verdict, "WARN");
+    assert.match(by["rx-lint"].message, /1 file did not parse/);
+    assert.equal(by["rx-lint"].details[0].file, "src/view.tsx");
+    assert.ok(by["copy-error-pairing"]);
+    assert.ok(r.json.data.receipt);
   });
 });
 
