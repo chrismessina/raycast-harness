@@ -29,7 +29,7 @@ It runs after `post-merge-record`, so it can never stop the push or the record. 
 - `PASS moved the publish tag from <old7> to <T7>; run rx gates again, since the receipt names the old tag`.
 - `WARN the publish tag moved while rx ran; not moved` (CAS refused), `WARN could not move the publish tag: <git's message>`.
 
-**The write.** An annotated tag object from `git mktag` (object T, type commit, tag name, tagger `git var GIT_COMMITTER_IDENT`, message `rx post-merge #<N>: moved from <old sha> after adopting raycastbot's merge-time rewrites`), then `git update-ref refs/tags/<tag> <new object> <old raw ref value>`. Ancestry uses the peeled commit; the CAS uses the raw ref value, so a lightweight old tag works too. Never signed, like ray's own tag. A refused update leaves an unreachable tag object, as the commit step's validate phase already may (docs/commands.md, Phases).
+**The write.** An annotated tag object from `git mktag` (object T, type commit, tag name, tagger `git var GIT_COMMITTER_IDENT`, message `rx post-merge #<N>: moved from <old sha>; the commit holds every file the Store publishes`), then `git update-ref refs/tags/<tag> <new object> <old raw ref value>`. Ancestry uses the peeled commit; the CAS uses the raw ref value, so a lightweight old tag works too. Never signed, like ray's own tag. A refused update leaves an unreachable tag object, as the commit step's validate phase already may (docs/commands.md, Phases).
 
 **Data.** `tag: { name, from, to } | null`, set only when the tag moved.
 

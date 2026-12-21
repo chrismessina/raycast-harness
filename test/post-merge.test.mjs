@@ -348,7 +348,7 @@ test("post-merge-pr: another extension's head ref → FAIL", async () => {
     const r = await pm(fx);
     assert.equal(r.code, 1);
     assert.equal(r.by["post-merge-pr"].verdict, "FAIL");
-    assert.equal(r.by["post-merge-pr"].message, `#${N} is ext/beta, not this extension's PR`);
+    assert.equal(r.by["post-merge-pr"].message, `#${N} came from ext/beta, not ext/${NAME}: not a submission from this checkout (a contributor's PR reaches it through pull-contributions)`);
     assertNotReached(r.by, STEPS.slice(1), "post-merge-pr did not pass");
   });
 });
@@ -1597,7 +1597,7 @@ test("post-merge-tag: apply moves an annotated or lightweight tag to the cleanup
       assert.equal(tagStep(r).message, `moved the publish tag from ${old.slice(0, 7)} to ${head.slice(0, 7)}; run rx gates again, since the receipt names the old tag`);
       assert.equal(await rev(fx, `${TAG}^{commit}`), head);
       assert.equal((await g(fx.top, ["cat-file", "-t", TAG])).stdout, "tag");
-      assert.match((await g(fx.top, ["cat-file", "-p", TAG])).stdout, new RegExp(`rx post-merge #${N}: moved from ${old}`));
+      assert.match((await g(fx.top, ["cat-file", "-p", TAG])).stdout, new RegExp(`rx post-merge #${N}: moved from ${old}; the commit holds every file the Store publishes$`));
       assert.deepEqual(r.data.tag, { name: TAG, from: old, to: head });
       assert.equal(r.by["post-merge-record"].verdict, "PASS");
     });

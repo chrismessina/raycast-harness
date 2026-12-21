@@ -492,3 +492,25 @@ test("stampProblem: a literal <path> in the changed line stays verbatim; subject
     'changes line 3 of CHANGELOG.md ("## Fix <path> handling - {PR_MERGE_DATE}" → "## Fix <path> parsing - {PR_MERGE_DATE}"), not a {PR_MERGE_DATE} date stamp',
   );
 });
+
+test("changelog --merge: when ours is an older published CHANGELOG (its first entry sits lower in MERGE_HEAD), the result is MERGE_HEAD's (Rex #35606)", async () => {
+  await withTempDir(async (dir) => {
+    const repo = await initRepo(join(dir, "ext"));
+    const pkg = JSON.stringify({ name: "ext", commands: [] });
+    const v1 = "# Changelog\n\n## [First] - 2026-12-01\n\n- One\n";
+    const v2 = "# Changelog\n\n## [Second] - 2026-12-10\n\n- Two\n\n## [First] - 2026-12-01\n\n- One\n";
+    const v3 = "# Changelog\n\n## [Third] - 2026-12-21\n\n- Three, a contributor's\n\n## [Second] - 2026-12-10\n\n- Two\n\n## [First] - 2026-12-01\n\n- One\n";
+    await commit(repo, { "package.json": pkg, "CHANGELOG.md": v1 }, "base: the tag");
+    await g(repo, ["branch", "theirs"]);
+    await commit(repo, { "CHANGELOG.md": v2 }, "ours: adopt release 2");
+    await g(repo, ["checkout", "-q", "theirs"]);
+    await commit(repo, { "CHANGELOG.md": v3 }, "Pull contributions");
+    await g(repo, ["checkout", "-q", "main"]);
+    assert.equal(await startMerge(repo, "theirs"), 1, "the fixture must conflict");
+    const r = await rx(["changelog", "--merge", "--json"], { cwd: repo });
+    const got = by(r);
+    assert.equal(got["changelog-merge"].verdict, "PASS", r.stdout);
+    assert.match(got["changelog-merge"].message, /HEAD holds no entry MERGE_HEAD lacks/);
+    assert.equal(readFileSync(join(repo, "CHANGELOG.md"), "utf8"), v3);
+  });
+});

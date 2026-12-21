@@ -3,21 +3,39 @@
 //   array; if none, search downward one level; more than one candidate is an ERROR asking for
 //   --root; none is an ERROR too. Never a silent guess.
 
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { RootError } from "./errors.mjs";
 import { isDirectory } from "./util.mjs";
 
+/**
+ * `<dir>/package.json` parsed, or null. During a merge that left it conflicted (conflict markers in
+ * the file), our side is read from the index (stage 2), so the commands a contributions merge needs
+ * can still find and name the extension (Rex #35606, 2026-12-21).
+ * @param {string} dir
+ * @returns {any}
+ */
+export function readPackageJson(dir) {
+  const file = join(dir, "package.json");
+  if (!existsSync(file)) return null;
+  const text = readFileSync(file, "utf8");
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (!/^<<<<<<< /m.test(text)) return null;
+    try {
+      return JSON.parse(execFileSync("git", ["show", ":2:./package.json"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+    } catch {
+      return null;
+    }
+  }
+}
+
 /** @param {string} dir */
 export function isExtensionDir(dir) {
-  const file = join(dir, "package.json");
-  if (!existsSync(file)) return false;
-  try {
-    const pkg = JSON.parse(readFileSync(file, "utf8"));
-    return pkg !== null && typeof pkg === "object" && Array.isArray(pkg.commands);
-  } catch {
-    return false;
-  }
+  const pkg = readPackageJson(dir);
+  return pkg !== null && typeof pkg === "object" && Array.isArray(pkg.commands);
 }
 
 /**

@@ -330,3 +330,71 @@ test("contributions holds the upstream cache lock while comparing: a foreign loc
     }
   });
 });
+
+test("OURS-SAFE needs the published version in our history: ours is the previous release and the Store moved on → PUBLISHED-NEWER (Rex #35606)", async () => {
+  await withTempDir(async (dir) => {
+    const repo = await initRepo(join(dir, "repo"));
+    const base = extensionFiles("ext", { "src/a.ts": "export const a = 1;\n" });
+    await commit(repo, base, "base: the tag");
+    await g(repo, ["branch", "theirs"]);
+    await commit(repo, { "src/a.ts": "export const a = 2; // release 2, adopted\n" }, "ours: adopt release 2");
+    await g(repo, ["checkout", "-q", "theirs"]);
+    await commit(repo, { "src/a.ts": "export const a = 3; // release 3, a contributor's\n" }, "Pull contributions");
+    await g(repo, ["checkout", "-q", "main"]);
+    assert.equal(await startMerge(repo, "theirs"), 1);
+    const published = join(dir, "published");
+    const { write } = await import("./upstream-fixtures.mjs");
+    write(published, { ...base, "src/a.ts": "export const a = 3; // release 3, a contributor's\n" });
+    const r = await rx(["contributions", "--published", published, "--json"], { cwd: repo });
+    assert.equal(r.code, 1, r.stdout);
+    const row = r.json.results.find((/** @type {any} */ x) => x.id === "contribution");
+    assert.equal(row.verdict, "FAIL");
+    assert.equal(r.json.data.conflicted[0].outcome, "PUBLISHED-NEWER");
+    assert.match(row.details[0].text, /^PUBLISHED-NEWER incoming [0-9a-f]{40} == published [0-9a-f]{40}, which is not in this branch's history at src\/a\.ts$/);
+    assert.match(row.message, /a later release or a contributor's change ours lacks/);
+  });
+});
+
+test("OURS-SAFE still holds when the published version is in our history (we published it, then moved on)", async () => {
+  await withTempDir(async (dir) => {
+    const repo = await initRepo(join(dir, "repo"));
+    const base = extensionFiles("ext", { "src/a.ts": "export const a = 1;\n" });
+    await commit(repo, base, "base: the tag");
+    await g(repo, ["branch", "theirs"]);
+    await commit(repo, { "src/a.ts": "export const a = 2; // published\n" }, "ours: the release we published");
+    await commit(repo, { "src/a.ts": "export const a = 4; // unpublished work\n" }, "ours: new work");
+    await g(repo, ["checkout", "-q", "theirs"]);
+    await commit(repo, { "src/a.ts": "export const a = 2; // published\n" }, "Pull contributions");
+    await g(repo, ["checkout", "-q", "main"]);
+    assert.equal(await startMerge(repo, "theirs"), 1);
+    const published = join(dir, "published");
+    const { write } = await import("./upstream-fixtures.mjs");
+    write(published, { ...base, "src/a.ts": "export const a = 2; // published\n" });
+    const r = await rx(["contributions", "--published", published, "--json"], { cwd: repo });
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.data.conflicted[0].outcome, "OURS-SAFE");
+  });
+});
+
+test("contributions runs while package.json itself is conflicted: the extension is found and named from our side (Rex #35606)", async () => {
+  await withTempDir(async (dir) => {
+    const repo = await initRepo(join(dir, "repo"));
+    const base = extensionFiles("ext", { "src/a.ts": "export const a = 1;\n" });
+    await commit(repo, base, "base");
+    const pkg = JSON.parse(String(base["package.json"]));
+    await g(repo, ["branch", "theirs"]);
+    await commit(repo, { "package.json": JSON.stringify({ ...pkg, description: "ours" }, null, 2) + "\n", "src/a.ts": "export const a = 2;\n" }, "ours");
+    await g(repo, ["checkout", "-q", "theirs"]);
+    const theirsPkg = JSON.stringify({ ...pkg, description: "theirs" }, null, 2) + "\n";
+    await commit(repo, { "package.json": theirsPkg, "src/a.ts": "export const a = 3;\n" }, "theirs");
+    await g(repo, ["checkout", "-q", "main"]);
+    assert.equal(await startMerge(repo, "theirs"), 1);
+    assert.match(readFileSync(join(repo, "package.json"), "utf8"), /^<<<<<<< /m);
+    const published = join(dir, "published");
+    const { write } = await import("./upstream-fixtures.mjs");
+    write(published, { ...base, "package.json": theirsPkg, "src/a.ts": "export const a = 3;\n" });
+    const r = await rx(["contributions", "--published", published, "--json"], { cwd: repo });
+    assert.notEqual(r.code, 2, r.stdout);
+    assert.deepEqual(r.json.data.conflicted.map((/** @type {any} */ c) => c.path).sort(), ["package.json", "src/a.ts"]);
+  });
+});

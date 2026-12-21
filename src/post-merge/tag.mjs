@@ -114,7 +114,7 @@ export async function moveTag({ top, prefix, name, n, store, rows, target, dryRu
   };
   const ident = await git(["var", "GIT_COMMITTER_IDENT"], { cwd: top, allowFail: true });
   if (ident.code !== 0) return fail(ident);
-  const body = `object ${target.sha}\ntype commit\ntag ${tag}\ntagger ${ident.stdout.trim()}\n\nrx post-merge #${n}: moved from ${old} after adopting raycastbot's merge-time rewrites\n`;
+  const body = `object ${target.sha}\ntype commit\ntag ${tag}\ntagger ${ident.stdout.trim()}\n\nrx post-merge #${n}: moved from ${old}; the commit holds every file the Store publishes\n`;
   const made = await git(["mktag"], { cwd: top, input: body, allowFail: true });
   if (made.code !== 0) return fail(made);
   const moved = await git(["update-ref", "-m", `rx post-merge #${n}`, ref, made.stdout.trim(), raw.stdout.trim()], { cwd: top, allowFail: true });

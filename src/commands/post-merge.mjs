@@ -139,7 +139,7 @@ export async function run({ args, root, results, log }) {
     current = "post-merge-pr";
     const pull = await readPull(n);
     if (pull.ref !== `ext/${name}`) {
-      record("FAIL", current, `#${n} is ${pull.ref}, not this extension's PR`);
+      record("FAIL", current, `#${n} came from ${pull.ref}, not ext/${name}: not a submission from this checkout (a contributor's PR reaches it through pull-contributions)`);
       return done(`${current} did not pass`);
     }
     if (!pull.merged) {

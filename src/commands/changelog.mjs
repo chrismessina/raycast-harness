@@ -66,7 +66,9 @@ export async function run({ results, root, args }) {
     writeFileSync(file, built.text);
     merged = true;
     text = built.text;
-    results.pass("changelog-merge", `rebuilt CHANGELOG.md: ${built.fromHead} ${built.fromHead === 1 ? "entry" : "entries"} from HEAD, ${built.fromTheirs} from MERGE_HEAD`);
+    results.pass("changelog-merge", built.behind
+      ? `took MERGE_HEAD's CHANGELOG.md: HEAD holds no entry MERGE_HEAD lacks (${built.fromTheirs} entries)`
+      : `rebuilt CHANGELOG.md: ${built.fromHead} ${built.fromHead === 1 ? "entry" : "entries"} from HEAD, ${built.fromTheirs} from MERGE_HEAD`);
   } else {
     text = readText(file);
   }
@@ -193,10 +195,12 @@ function loadRedactions(path) {
  * Rebuild CHANGELOG.md from the two known-good sources of a merge in progress. Ours contributes
  * everything above the first heading of theirs; theirs contributes from that heading down. The
  * boundary is the ours entry that `sameEntry` matches to theirs' first entry (stamped vs
- * placeholder count as the same entry). No match, or more than one → error, nothing written.
+ * placeholder count as the same entry). When ours matches no boundary but every ours entry is exactly
+ * one theirs entry, ours is an older published CHANGELOG and theirs is the result. Otherwise no match,
+ * or more than one → error, nothing written.
  * Exported for tests.
  * @param {string} dir extension root (CHANGELOG.md is read as `HEAD:./CHANGELOG.md`, so a monorepo subdirectory works)
- * @returns {Promise<{ text: string, fromHead: number, fromTheirs: number } | { error: string, details: import("../verdict.mjs").Detail[] }>}
+ * @returns {Promise<{ text: string, fromHead: number, fromTheirs: number, behind?: boolean } | { error: string, details: import("../verdict.mjs").Detail[] }>}
  */
 export async function rebuild(dir) {
   const mh = await git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: dir, allowFail: true });
@@ -213,6 +217,11 @@ export async function rebuild(dir) {
   if (!theirs.entries.length) return { error: "MERGE_HEAD:CHANGELOG.md has no `## ` heading; nothing to anchor the rebuild", details: [] };
   const first = theirs.entries[0];
   const candidates = ours.entries.filter((e) => sameEntry(e, first));
+  // Ours is an older published CHANGELOG (Rex #35606: the previous release, while a contributor's
+  // release merged since): every entry of ours is exactly one entry of theirs, so theirs is ours plus
+  // newer entries and is the whole result.
+  if (!candidates.length && ours.entries.length && ours.entries.every((o) => theirs.entries.filter((t) => sameEntry(t, o)).length === 1))
+    return { text: theirsText, fromHead: 0, fromTheirs: theirs.entries.length, behind: true };
   if (candidates.length !== 1) {
     return {
       error: candidates.length === 0

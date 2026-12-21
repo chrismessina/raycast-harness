@@ -1,10 +1,12 @@
 // `rx contributions --published d [--root d] [--json]` (docs/commands.md §4.6). Run during a
 // `pull-contributions` merge, from the extension root or a monorepo checkout (T1, T2).
 //
-// For each conflicted path under the extension subtree, the decision uses only two blobs: the
-// incoming side (MERGE_HEAD) and the published copy. Incoming == published → OURS-SAFE (taking ours
-// discards nothing the contributor wrote). Incoming != published → REAL-CONTRIBUTION, whatever ours
-// holds. CHANGELOG containment (every incoming heading already in ours, bodies equal) decides only
+// For each conflicted path under the extension subtree, the decision uses two blobs, the
+// incoming side (MERGE_HEAD) and the published copy, plus whether that published blob is in HEAD's
+// history at the path. Incoming == published and in our history → OURS-SAFE (ours went through it,
+// so taking ours discards nothing the contributor wrote). Incoming == published but not in our
+// history → PUBLISHED-NEWER (a later release or a contributor's change ours lacks; Rex #35606).
+// Incoming != published → REAL-CONTRIBUTION, whatever ours holds. CHANGELOG containment (every incoming heading already in ours, bodies equal) decides only
 // CHANGELOG.md. Path sets are compared in both directions and a missing object is an ERROR, never
 // silence.
 //
@@ -15,9 +17,10 @@
 // contributor's change is listed for a hand read, not proven clean. `--commit <merge>` runs it on a merge already committed: a
 // pull-contributions merge with no conflict commits at once and leaves no MERGE_HEAD.
 
-import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseChangelog, sameEntry, stampProblem } from "../changelog/parse.mjs";
+import { readPackageJson } from "../root.mjs";
 import { RxError } from "../errors.mjs";
 import { run as exec } from "../exec.mjs";
 import { git, topLevel } from "../git.mjs";
@@ -40,7 +43,7 @@ export const spec = {
   state: "none",
   checks: {
     contributions: { description: "ERROR: no merge in progress (and no --commit), --commit not a two-parent merge, --published missing or empty, or a missing object (never silence)", levels: ["ERROR"] },
-    contribution: "one per conflicted path: OURS-SAFE (incoming == published; PASS) or REAL-CONTRIBUTION (FAIL); N/A when nothing is conflicted, or with --commit",
+    contribution: "one per conflicted path: OURS-SAFE (incoming == published, and published is in this branch's history at that path; PASS), PUBLISHED-NEWER (incoming == published, not in this branch's history: a later release or a contributor's change; FAIL) or REAL-CONTRIBUTION (FAIL); N/A when nothing is conflicted, or with --commit",
     "contribution-result": { description: "FAIL (COMPOSITE) when a path's result (the index, or --commit's tree) matches neither ours nor incoming, incoming is the published copy, and the path is not CHANGELOG.md (a per-path test: renames are not traced); FAIL when a merged path has unstaged changes; PASS otherwise, every result that differs from ours in details", levels: ["PASS", "FAIL"] },
     "contribution-branch": { description: "WARN when a leftover ext/<name> branch (or MERGE_HEAD) adds only raycastbot's CHANGELOG date stamp (proven by content); PASS otherwise, each rejected candidate's reason in details", levels: ["PASS", "WARN"] },
   },
@@ -116,9 +119,12 @@ async function decide(dir, publishedDir, commitRev, results) {
     const published = existsSync(pubFile) && statSync(pubFile).isFile() ? await publishedBlob(dir, path, pubFile, incoming) : null;
     let outcome;
     let text;
-    if (published && incoming === published) {
+    if (published && incoming === published && (await inOurHistory(dir, path, published))) {
       outcome = "OURS-SAFE";
       text = `OURS-SAFE incoming ${incoming} == published ${published}`;
+    } else if (published && incoming === published && !(path === "CHANGELOG.md" && ours && (await changelogContained(dir, incoming, ours)))) {
+      outcome = "PUBLISHED-NEWER";
+      text = `PUBLISHED-NEWER incoming ${incoming} == published ${published}, which is not in this branch's history at ${path}`;
     } else if (path === "CHANGELOG.md" && ours && (await changelogContained(dir, incoming, ours))) {
       outcome = "OURS-SAFE";
       text = `OURS-SAFE incoming ${incoming} is contained in ours ${ours} (every incoming CHANGELOG entry is already here, byte for byte)`;
@@ -127,7 +133,11 @@ async function decide(dir, publishedDir, commitRev, results) {
       text = published ? `REAL-CONTRIBUTION incoming ${incoming} != published ${published}` : `REAL-CONTRIBUTION incoming ${incoming}; published copy lacks ${path}`;
     }
     rows.push({ path, outcome, ours, incoming, published });
-    results.add(outcome === "OURS-SAFE" ? "PASS" : "FAIL", "contribution", outcome === "OURS-SAFE" ? "taking ours discards nothing the contributor wrote" : "a real contribution: reconcile this file by hand, never --ours", [{ file: path, text }]);
+    const message =
+      outcome === "OURS-SAFE" ? "taking ours discards nothing the contributor wrote"
+      : outcome === "PUBLISHED-NEWER" ? "the published copy is a later release or a contributor's change ours lacks: take incoming unless ours holds unpublished work, never --ours"
+      : "a real contribution: reconcile this file by hand, never --ours";
+    results.add(outcome === "OURS-SAFE" ? "PASS" : "FAIL", "contribution", message, [{ file: path, text }]);
   }
 
   const result = await checkResult(dir, publishedDir, refs, new Set(conflicted), results);
@@ -303,10 +313,8 @@ async function publishedSide(dir, publishedDir, path, incoming) {
 
 /** @param {string} dir */
 function readName(dir) {
-  try {
-    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-    if (typeof pkg?.name === "string" && pkg.name.trim()) return pkg.name;
-  } catch { /* fall through */ }
+  const pkg = readPackageJson(dir);
+  if (typeof pkg?.name === "string" && pkg.name.trim()) return pkg.name;
   throw new RxError(`cannot read "name" from ${join(dir, "package.json")}`, { id: "input" });
 }
 
@@ -327,6 +335,17 @@ function nonEmptyDir(dir) {
  */
 async function hashAsPath(cwd, path, file) {
   return (await git(["hash-object", "--path", path, "--", file], { cwd })).stdout.trim();
+}
+
+/**
+ * Whether `blob` is the content of `path` in some commit of HEAD's history: then ours already went
+ * through the published version, so it supersedes it. Otherwise the published copy is newer than
+ * ours or someone else's (a later release, a contributor's PR).
+ * @param {string} cwd extension root @param {string} path extension-relative @param {string} blob
+ */
+async function inOurHistory(cwd, path, blob) {
+  const r = await git(["--literal-pathspecs", "log", "-1", "--format=%H", `--find-object=${blob}`, "HEAD", "--", path], { cwd, allowFail: true });
+  return r.code === 0 && r.stdout.trim() !== "";
 }
 
 /**

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `rx contributions` says `PUBLISHED-NEWER`, not `OURS-SAFE`, when the published copy is a release ours lacks.
+- `rx contributions` and root lookup read our side of a `package.json` left conflicted by a merge.
+- `rx changelog --merge` takes the incoming CHANGELOG when ours is an older published one.
+- `rx post-merge`'s moved tag no longer claims it adopted rewrites when it adopted none.
+- `rx post-merge` names a PR from another branch as a non-submission, not as another extension's PR.
+
 ## 0.8.2
 
 ### Fixed
