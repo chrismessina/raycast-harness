@@ -5,7 +5,8 @@
 // incoming side (MERGE_HEAD) and the published copy, plus whether that published blob is in HEAD's
 // history at the path. Incoming == published and in our history → OURS-SAFE (ours went through it,
 // so taking ours discards nothing the contributor wrote). Incoming == published but not in our
-// history → PUBLISHED-NEWER (a later release or a contributor's change ours lacks; Rex #35606).
+// history → PUBLISHED-UNSEEN (a later release, a contributor's change, or a raycastbot rewrite not
+// yet adopted; rx cannot tell which, so it FAILs for a hand comparison; Rex #35606).
 // Incoming != published → REAL-CONTRIBUTION, whatever ours holds. CHANGELOG containment (every incoming heading already in ours, bodies equal) decides only
 // CHANGELOG.md. Path sets are compared in both directions and a missing object is an ERROR, never
 // silence.
@@ -43,7 +44,7 @@ export const spec = {
   state: "none",
   checks: {
     contributions: { description: "ERROR: no merge in progress (and no --commit), --commit not a two-parent merge, --published missing or empty, or a missing object (never silence)", levels: ["ERROR"] },
-    contribution: "one per conflicted path: OURS-SAFE (incoming == published, and published is in this branch's history at that path; PASS), PUBLISHED-NEWER (incoming == published, not in this branch's history: a later release or a contributor's change; FAIL) or REAL-CONTRIBUTION (FAIL); N/A when nothing is conflicted, or with --commit",
+    contribution: "one per conflicted path: OURS-SAFE (incoming == published, and published is in this branch's history at that path; PASS), PUBLISHED-UNSEEN (incoming == published, not in this branch's history: a later release, a contributor's change or an unadopted raycastbot rewrite; FAIL) or REAL-CONTRIBUTION (FAIL); N/A when nothing is conflicted, or with --commit",
     "contribution-result": { description: "FAIL (COMPOSITE) when a path's result (the index, or --commit's tree) matches neither ours nor incoming, incoming is the published copy, and the path is not CHANGELOG.md (a per-path test: renames are not traced); FAIL when a merged path has unstaged changes; PASS otherwise, every result that differs from ours in details", levels: ["PASS", "FAIL"] },
     "contribution-branch": { description: "WARN when a leftover ext/<name> branch (or MERGE_HEAD) adds only raycastbot's CHANGELOG date stamp (proven by content); PASS otherwise, each rejected candidate's reason in details", levels: ["PASS", "WARN"] },
   },
@@ -123,8 +124,8 @@ async function decide(dir, publishedDir, commitRev, results) {
       outcome = "OURS-SAFE";
       text = `OURS-SAFE incoming ${incoming} == published ${published}`;
     } else if (published && incoming === published && !(path === "CHANGELOG.md" && ours && (await changelogContained(dir, incoming, ours)))) {
-      outcome = "PUBLISHED-NEWER";
-      text = `PUBLISHED-NEWER incoming ${incoming} == published ${published}, which is not in this branch's history at ${path}`;
+      outcome = "PUBLISHED-UNSEEN";
+      text = `PUBLISHED-UNSEEN incoming ${incoming} == published ${published}, which is not in this branch's history at ${path}`;
     } else if (path === "CHANGELOG.md" && ours && (await changelogContained(dir, incoming, ours))) {
       outcome = "OURS-SAFE";
       text = `OURS-SAFE incoming ${incoming} is contained in ours ${ours} (every incoming CHANGELOG entry is already here, byte for byte)`;
@@ -135,7 +136,7 @@ async function decide(dir, publishedDir, commitRev, results) {
     rows.push({ path, outcome, ours, incoming, published });
     const message =
       outcome === "OURS-SAFE" ? "taking ours discards nothing the contributor wrote"
-      : outcome === "PUBLISHED-NEWER" ? "the published copy is a later release or a contributor's change ours lacks: take incoming unless ours holds unpublished work, never --ours"
+      : outcome === "PUBLISHED-UNSEEN" ? "the published copy is not in this branch's history: a later release, a contributor's change, or a raycastbot rewrite (a recompressed PNG) rx post-merge has not adopted; compare both before choosing a side"
       : "a real contribution: reconcile this file by hand, never --ours";
     results.add(outcome === "OURS-SAFE" ? "PASS" : "FAIL", "contribution", message, [{ file: path, text }]);
   }
@@ -339,12 +340,14 @@ async function hashAsPath(cwd, path, file) {
 
 /**
  * Whether `blob` is the content of `path` in some commit of HEAD's history: then ours already went
- * through the published version, so it supersedes it. Otherwise the published copy is newer than
+ * through the published version, so it supersedes it. `--full-history` keeps every parent of a
+ * merge (default simplification follows only a TREESAME one) and `-m` diffs each merge against each
+ * parent, so a version that only a merge resolution created is found too (Codex R1-02). Otherwise the published copy is newer than
  * ours or someone else's (a later release, a contributor's PR).
  * @param {string} cwd extension root @param {string} path extension-relative @param {string} blob
  */
 async function inOurHistory(cwd, path, blob) {
-  const r = await git(["--literal-pathspecs", "log", "-1", "--format=%H", `--find-object=${blob}`, "HEAD", "--", path], { cwd, allowFail: true });
+  const r = await git(["--literal-pathspecs", "log", "-1", "--full-history", "-m", "--format=%H", `--find-object=${blob}`, "HEAD", "--", path], { cwd, allowFail: true });
   return r.code === 0 && r.stdout.trim() !== "";
 }
 

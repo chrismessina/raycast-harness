@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- `rx contributions` says `PUBLISHED-NEWER`, not `OURS-SAFE`, when the published copy is a release ours lacks.
+- `rx contributions` says `PUBLISHED-UNSEEN`, not `OURS-SAFE`, when the published copy is not in our history.
 - `rx contributions` and root lookup read our side of a `package.json` left conflicted by a merge.
 - `rx changelog --merge` takes the incoming CHANGELOG when ours is an older published one.
 - `rx post-merge`'s moved tag no longer claims it adopted rewrites when it adopted none.

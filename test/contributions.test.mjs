@@ -331,7 +331,7 @@ test("contributions holds the upstream cache lock while comparing: a foreign loc
   });
 });
 
-test("OURS-SAFE needs the published version in our history: ours is the previous release and the Store moved on → PUBLISHED-NEWER (Rex #35606)", async () => {
+test("OURS-SAFE needs the published version in our history: ours is the previous release and the Store moved on → PUBLISHED-UNSEEN (Rex #35606)", async () => {
   await withTempDir(async (dir) => {
     const repo = await initRepo(join(dir, "repo"));
     const base = extensionFiles("ext", { "src/a.ts": "export const a = 1;\n" });
@@ -349,9 +349,10 @@ test("OURS-SAFE needs the published version in our history: ours is the previous
     assert.equal(r.code, 1, r.stdout);
     const row = r.json.results.find((/** @type {any} */ x) => x.id === "contribution");
     assert.equal(row.verdict, "FAIL");
-    assert.equal(r.json.data.conflicted[0].outcome, "PUBLISHED-NEWER");
-    assert.match(row.details[0].text, /^PUBLISHED-NEWER incoming [0-9a-f]{40} == published [0-9a-f]{40}, which is not in this branch's history at src\/a\.ts$/);
-    assert.match(row.message, /a later release or a contributor's change ours lacks/);
+    assert.equal(r.json.data.conflicted[0].outcome, "PUBLISHED-UNSEEN");
+    assert.match(row.details[0].text, /^PUBLISHED-UNSEEN incoming [0-9a-f]{40} == published [0-9a-f]{40}, which is not in this branch's history at src\/a\.ts$/);
+    assert.match(row.message, /a later release, a contributor's change, or a raycastbot rewrite \(a recompressed PNG\)/);
+    assert.doesNotMatch(row.message, /take incoming/);
   });
 });
 
@@ -396,5 +397,42 @@ test("contributions runs while package.json itself is conflicted: the extension 
     const r = await rx(["contributions", "--published", published, "--json"], { cwd: repo });
     assert.notEqual(r.code, 2, r.stdout);
     assert.deepEqual(r.json.data.conflicted.map((/** @type {any} */ c) => c.path).sort(), ["package.json", "src/a.ts"]);
+  });
+});
+
+test("the history check sees a version a merge created, behind a later merge that took the other side whole (R1-02)", async () => {
+  await withTempDir(async (dir) => {
+    const repo = await initRepo(join(dir, "repo"));
+    const base = extensionFiles("ext", { "src/a.ts": "export const a = 1;\n" });
+    await commit(repo, base, "base: the tag");
+    await g(repo, ["branch", "theirs"]);
+    await g(repo, ["branch", "side"]);
+    await commit(repo, { "src/a.ts": "export const a = 2;\n" }, "ours: 2");
+    await g(repo, ["checkout", "-q", "side"]);
+    await commit(repo, { "src/a.ts": "export const a = 3;\n" }, "side: 3");
+    await g(repo, ["checkout", "-q", "main"]);
+    await startMerge(repo, "side");
+    const { write } = await import("./upstream-fixtures.mjs");
+    const resolved = "export const a = 23; // resolved in the merge, then published\n";
+    write(repo, { "src/a.ts": resolved });
+    await g(repo, ["add", "src/a.ts"]);
+    await g(repo, ["commit", "-q", "--no-edit"]);
+    // A later merge that takes another branch's file whole is TREESAME to that parent, so default
+    // path-limited history follows only that parent and never walks back through the first merge.
+    await g(repo, ["checkout", "-q", "-b", "side2", "theirs"]);
+    await commit(repo, { "src/a.ts": "export const a = 24; // side2\n" }, "side2");
+    await g(repo, ["checkout", "-q", "main"]);
+    await g(repo, ["merge", "-q", "-X", "theirs", "--no-edit", "side2"], { allowFail: true });
+    write(repo, { "src/a.ts": "export const a = 24; // side2\n" });
+    await g(repo, ["add", "src/a.ts"]);
+    await g(repo, ["commit", "-q", "--no-edit"], { allowFail: true });
+    await g(repo, ["checkout", "-q", "theirs"]);
+    await commit(repo, { "src/a.ts": resolved }, "Pull contributions");
+    await g(repo, ["checkout", "-q", "main"]);
+    assert.equal(await startMerge(repo, "theirs"), 1);
+    const published = join(dir, "published");
+    write(published, { ...base, "src/a.ts": resolved });
+    const r = await rx(["contributions", "--published", published, "--json"], { cwd: repo });
+    assert.equal(r.json.data.conflicted[0].outcome, "OURS-SAFE", r.stdout);
   });
 });
