@@ -1616,7 +1616,7 @@ test("post-merge-tag: a dry run would move it to the planned cleanup commit and 
   });
 });
 
-test("post-merge-tag: a cleanup that does not match the Store, a symlink or a filter on a Store path → WARN, tag unchanged", async () => {
+test("post-merge-tag: a cleanup that does not match the Store, or a symlink on a Store path → WARN, tag unchanged", async () => {
   /** @type {Array<[string, any, (fx: any) => Promise<void>, RegExp]>} */
   const cases = [
     ["Store-only file", { upstream: { "extra.md": "only upstream\n" } }, async () => {}, /extra\.md/],
@@ -1627,10 +1627,6 @@ test("post-merge-tag: a cleanup that does not match the Store, a symlink or a fi
       await g(fx.top, ["commit", "-q", "-m", "a link"]);
       await g(fx.top, ["push", "-q", "origin", "main"]);
     }, /src\/index\.tsx/],
-    ["filter", {}, async (fx) => {
-      await g(fx.top, ["config", "filter.upper.clean", "tr a-z A-Z"]);
-      write(fx.top, { ".git/info/attributes": "src/index.tsx filter=upper\n" });
-    }, /src\/index\.tsx.*(conversion|filter)/],
   ];
   for (const [label, o, setup, why] of cases) {
     await withFixture({ key: "registered", ...o }, async (fx) => {

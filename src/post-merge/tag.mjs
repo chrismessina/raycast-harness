@@ -3,9 +3,9 @@
 // commit holds every file the Store has. ray's contributions check checks the tag out, copies the
 // Store's extensions/<name>/ over it (skipping PUBLISH_SKIPS names, never deleting) and stops on
 // any change `git add .` stages; raycastbot's merge-time rewrites are on the Store but not in the
-// tag's tree until this moves it. The match is deliberately stricter than ray: ignore rules are not
-// consulted (a Store file present with the same bytes stages nothing whatever they say), and
-// symlinks and conversions refuse. Never FAILs or ERRORs: the step is bookkeeping after the record.
+// tag's tree until this moves it. The match is of committed bytes, paths and executable bits only: git's
+// add-time conversions (filters, ident, line endings) are not consulted, so ray can still stop in a
+// repo that has them. Never FAILs or ERRORs: the step is bookkeeping after the record.
 
 import { git } from "../git.mjs";
 import { publishTag } from "../publish-tag.mjs";
@@ -69,27 +69,6 @@ function mismatch(store, view) {
 }
 
 /**
- * A conversion `git add` would apply to any Store path in `source`'s attributes (plus the repo's
- * info/attributes and core.autocrlf), or null.
- * @param {string} top @param {string} source a tree-ish @param {string} prefix @param {string[]} paths extension-relative
- */
-async function conversion(top, source, prefix, paths) {
-  const crlf = (await git(["config", "--get", "core.autocrlf"], { cwd: top, allowFail: true })).stdout.trim().toLowerCase();
-  if (crlf === "true" || crlf === "input") return `core.autocrlf is ${crlf}, a line-ending conversion`;
-  if (!paths.length) return null;
-  const repoPaths = paths.map((p) => (prefix ? `${prefix}/${p}` : p));
-  const r = await git(["check-attr", "-z", "--stdin", `--source=${source}`, "filter", "working-tree-encoding", "eol"], { cwd: top, input: `${repoPaths.join("\0")}\0` });
-  const f = r.stdout.split("\0");
-  for (let i = 0; i + 2 < f.length; i += 3) {
-    const [path, attr, value] = [f[i], f[i + 1], f[i + 2]];
-    const rel = prefix ? path.slice(prefix.length + 1) : path;
-    if ((attr === "filter" || attr === "working-tree-encoding") && value !== "unspecified" && value !== "unset") return `${rel} has a git filter or line-ending conversion`;
-    if (attr === "eol" && value === "crlf") return `${rel} has a git filter or line-ending conversion`;
-  }
-  return null;
-}
-
-/**
  * Step 8. `target.sha` is the commit to move to (null under --dry-run with a planned cleanup
  * commit: the view is HEAD with the planned rows overlaid, and `target.base` is HEAD). `plain`
  * marks a target that is HEAD itself, with no cleanup commit.
@@ -108,9 +87,8 @@ export async function moveTag({ top, prefix, name, n, store, rows, target, dryRu
   if (peeled.code !== 0) return { verdict: "WARN", message: "the publish tag does not name a commit; not moved" };
   const old = peeled.stdout.trim();
   const old7 = old.slice(0, 7);
-  const paths = [...store.keys()];
 
-  const at = async (/** @type {string} */ commit) => mismatch(store, await entries(top, commit, prefix)) ?? (await conversion(top, commit, prefix, paths));
+  const at = async (/** @type {string} */ commit) => mismatch(store, await entries(top, commit, prefix));
   if ((await at(old)) === null) return { verdict: "N/A", message: "the publish tag already matches the published copy" };
 
   let problem;
@@ -118,7 +96,7 @@ export async function moveTag({ top, prefix, name, n, store, rows, target, dryRu
   else {
     const view = await entries(top, "HEAD", prefix);
     for (const r of rows) if (r.outcome === "ADOPT" || r.outcome === "STAMP") view.set(r.path, { mode: r.post.mode, type: "blob", blob: r.post.blob });
-    problem = mismatch(store, view) ?? (await conversion(top, "HEAD", prefix, paths));
+    problem = mismatch(store, view);
   }
   const label = target.sha ? target.sha.slice(0, 7) : "the planned cleanup commit";
   if (problem) return { verdict: "WARN", message: `${label} does not match the published copy: ${problem}; the publish tag stays at ${old7}` };

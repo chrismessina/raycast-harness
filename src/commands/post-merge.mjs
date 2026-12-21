@@ -20,8 +20,10 @@
 // current branch, moved one commit by update-ref against its old value; finally a push of that one
 // commit to the branch's upstream URL. The signing key is created on first need. Last, the
 // destination ref is fetched (FETCH_HEAD and objects only) and the cleanup record in the repo state is
-// written when it holds every rewritten file, removed otherwise. Under --dry-run every read and check
-// but that one runs, and nothing outside the cache is written.
+// written when it holds every rewritten file, removed otherwise. Last, the local tag ray reads before
+// a submission is moved to the cleanup commit when that commit holds every file the Store has (a tag
+// object and an update-ref; never pushed). Under --dry-run every read and check but the fetch runs,
+// and nothing outside the cache is written.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -59,7 +61,7 @@ export const spec = {
   network:
     "GitHub API through the transport (the pull request, its commits, each raycastbot commit, two tree listings, the authenticated user and that user's SSH signing keys); the published-copy refresh (git fetch of raycast/extensions into the cache); git ls-remote and git push of the current branch's upstream URL; git fetch of the destination ref",
   state:
-    "reads repo/publication.json; refreshes cache/upstream/; creates the signing key on first need (never under --dry-run); without --dry-run writes the adopted blobs, a tree and the signed commit into the object database, then under index.lock sets the adopted paths' index entries (keeping every other entry), writes the adopted files into the payload and moves the current branch by one commit (update-ref against its old value), then pushes that commit; then writes repo/post-merge/<N>.json when the destination holds the cleanup, having removed any earlier one at the start (that check fetches one ref, writing FETCH_HEAD and objects only); under --dry-run writes nothing outside the cache",
+    "reads repo/publication.json; refreshes cache/upstream/; creates the signing key on first need (never under --dry-run); without --dry-run writes the adopted blobs, a tree and the signed commit into the object database, then under index.lock sets the adopted paths' index entries (keeping every other entry), writes the adopted files into the payload and moves the current branch by one commit (update-ref against its old value), then pushes that commit; then writes repo/post-merge/<N>.json when the destination holds the cleanup, having removed any earlier one at the start (that check fetches one ref, writing FETCH_HEAD and objects only); then, when the cleanup commit holds every file the Store has, moves the local publish tag to it (an unsigned annotated tag object, then update-ref against its old value; a refused update leaves that object unreachable; the tag is never pushed); under --dry-run writes nothing outside the cache",
   checks: {
     "post-merge-pr": { description: "the PR's head is ext/<name> and it merged (N/A when open or closed unmerged)", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-rewrites": { description: "raycastbot's trailing commits on the PR branch modified or added only files inside the extension", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
@@ -204,11 +206,11 @@ export async function run({ args, root, results, log }) {
     const settle = async () => {
       await recordStep();
       current = "post-merge-tag";
-      const head = await headCommit(repo.top);
-      const target = cleanup?.sha ? { sha: cleanup.sha, base: cleanup.sha, plain: false } : cleanup ? { sha: null, base: cleanup.parent, plain: false } : { sha: head, base: head, plain: true };
       /** @type {import("../post-merge/tag.mjs").TagResult} */
       let t;
       try {
+        const head = await headCommit(repo.top);
+        const target = cleanup?.sha ? { sha: cleanup.sha, base: cleanup.sha, plain: false } : cleanup ? { sha: null, base: cleanup.parent, plain: false } : { sha: head, base: head, plain: true };
         t = await moveTag({ top: repo.top, prefix: repo.prefix, name, n, store: plan.store, rows: plan.rows, target, dryRun });
       } catch (e) {
         t = { verdict: "WARN", message: `could not move the publish tag: ${(e instanceof Error ? e.message : String(e)).split(/\r?\n/)[0]}` };
