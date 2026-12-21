@@ -1,12 +1,14 @@
 // The cleanup record `rx post-merge` leaves for `rx status` (docs/commands.md § rx post-merge,
 // `post-merge-record`): `post-merge/<N>.json` in the repo state, present only while the destination
-// branch was last seen holding raycastbot's content for every file it rewrote.
+// branch was last seen holding the settled content of every file raycastbot rewrote: its rewrite, or
+// what a later release put over it.
 
 import { readFileSync, rmSync } from "node:fs";
 import { RxError } from "../errors.mjs";
 import { git } from "../git.mjs";
 import { ifPresent, repoStatePath, repoStatePathReadOnly, writeJsonAtomic } from "../state.mjs";
 import { gitAt, shownUrl } from "./push.mjs";
+import { treeSide } from "./sides.mjs";
 
 /** @typedef {{ pr: number, mergeCommit: string, outcome: "complete", at: string }} CleanupRecord */
 
@@ -54,7 +56,7 @@ export async function readRecord(root, n) {
 }
 
 /**
- * Does the destination branch hold raycastbot's content for every rewritten file? Fetches that one
+ * Does the destination branch hold the settled content (`want`) of every rewritten file? Fetches that one
  * ref by URL: FETCH_HEAD and objects are written, no ref or tag moves.
  * @param {{ top: string, dest: { url: string, ref: string }, rows: import("./decide.mjs").PathPlan[] }} o
  * @returns {Promise<{ holds: true } | { holds: false, why: string }>}
@@ -63,7 +65,7 @@ export async function destinationHolds({ top, dest, rows }) {
   const fetched = await gitAt(dest.url, ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", dest.url, dest.ref], { cwd: top });
   if (fetched.code !== 0) return { holds: false, why: `not complete: fetch failed: ${fetched.stderr.trim().split("\n")[0] || `exit ${fetched.code}`}` };
   const missing = await missingAt({ top, commit: "FETCH_HEAD", rows });
-  return missing === null ? { holds: true } : { holds: false, why: `not complete: ${shownUrl(dest.url)} ${dest.ref} does not hold the merged ${missing}` };
+  return missing === null ? { holds: true } : { holds: false, why: `not complete: ${shownUrl(dest.url)} ${dest.ref} ${missing}` };
 }
 
 /**
@@ -75,14 +77,16 @@ export async function destinationHolds({ top, dest, rows }) {
 export async function remotelessHolds({ top, rows }) {
   if ((await git(["remote"], { cwd: top })).stdout.trim()) return null;
   const missing = await missingAt({ top, commit: "HEAD", rows });
-  return missing === null ? { holds: true } : { holds: false, why: `not complete: HEAD does not hold the merged ${missing}` };
+  return missing === null ? { holds: true } : { holds: false, why: `not complete: HEAD ${missing}` };
 }
 
-/** The first rewritten file whose blob at `commit` is not raycastbot's; null when all are. @param {{ top: string, commit: string, rows: import("./decide.mjs").PathPlan[] }} o */
+/** What `commit` gets wrong about the first rewritten file whose blob there is not the settled one; null when all are. @param {{ top: string, commit: string, rows: import("./decide.mjs").PathPlan[] }} o */
 async function missingAt({ top, commit, rows }) {
   for (const r of rows) {
-    const blob = await git(["rev-parse", "--verify", "--quiet", `${commit}:${r.repoPath}`], { cwd: top, allowFail: true });
-    if (blob.code !== 0 || blob.stdout.trim() !== r.post.blob) return r.repoPath;
+    const there = await treeSide(top, commit, r.repoPath);
+    if (there?.blob === r.want?.blob) continue;
+    if (!r.want) return `still holds ${r.repoPath}, which a later release removed`;
+    return `does not hold the ${r.outcome === "SUPERSEDED" ? "published" : "merged"} ${r.repoPath}`;
   }
   return null;
 }

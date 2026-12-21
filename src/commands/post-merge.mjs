@@ -61,11 +61,11 @@ export const spec = {
   checks: {
     "post-merge-pr": { description: "the PR's head is ext/<name> and it merged (N/A when open or closed unmerged)", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-rewrites": { description: "raycastbot's trailing commits on the PR branch modified or added only files inside the extension", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
-    "post-merge-adopt": { description: "every rewritten path is ALREADY, ADOPT or STAMP under the outcome table", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
+    "post-merge-adopt": { description: "every rewritten path is SUPERSEDED, ALREADY, ADOPT or STAMP under the outcome table", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-signing": { description: "the rx signing key exists and is registered on GitHub as a signing key", levels: ["PASS", "FAIL", "WARN", "N/A", "ERROR"] },
     "post-merge-commit": { description: "the signed cleanup commit, installed under git's index lock (under --dry-run, the planned one)", levels: ["PASS", "FAIL", "N/A", "ERROR"] },
     "post-merge-push": { description: "the cleanup commit goes to the branch's single upstream URL as a one-commit fast-forward", levels: ["PASS", "WARN", "N/A", "ERROR"] },
-    "post-merge-record": { description: "the destination branch holds raycastbot's merged content for every rewritten file, recorded as complete", levels: ["PASS", "N/A", "ERROR"] },
+    "post-merge-record": { description: "the destination branch holds raycastbot's merged content, or what a later release put over it, for every rewritten file; recorded as complete", levels: ["PASS", "N/A", "ERROR"] },
   },
   data: {
     pr: "int — the pull request number used",
@@ -73,7 +73,7 @@ export const spec = {
     mergeCommit: "string | null",
     branch: "string | null",
     rewrites: "[{ sha, files: string[] }] — raycastbot's trailing commits and the extension-relative files each changed",
-    files: "[{ path, outcome: ADOPT | STAMP | ALREADY | FAIL, pre: string | null, post, head: string | null, index: string | null, work: string | null, reason: string | null }] — path extension-relative; the side values are blob ids",
+    files: "[{ path, outcome: ADOPT | STAMP | ALREADY | SUPERSEDED | FAIL, pre: string | null, post, head: string | null, index: string | null, work: string | null, reason: string | null }] — path extension-relative; the side values are blob ids",
     signingKey: "{ path, created: boolean, registered: boolean | null } | null",
     commit: "string | null — the cleanup commit this run made",
     pushed: "{ remote, branch } | null — the remote name and the merge ref pushed",
@@ -174,13 +174,14 @@ export async function run({ args, root, results, log }) {
       let held = { holds: true };
       let complete = "raycastbot rewrote nothing";
       if (rows.length) {
+        const every = `holds every rewritten file${rows.some((r) => r.outcome === "SUPERSEDED") ? ", as published now" : ""}`;
         const dest = await resolveDestination({ top: repo.top, branch: /** @type {string} */ (data.branch) });
         if ("problem" in dest) {
           held = (await remotelessHolds({ top: repo.top, rows })) ?? { holds: false, why: `can't check the destination: ${dest.problem}` };
-          complete = `no remote to push to, and ${data.branch} holds every rewritten file`;
+          complete = `no remote to push to, and ${data.branch} ${every}`;
         } else {
           held = await destinationHolds({ top: repo.top, dest, rows });
-          complete = `${shownUrl(dest.url)} ${dest.ref} holds every rewritten file`;
+          complete = `${shownUrl(dest.url)} ${dest.ref} ${every}`;
         }
       }
       if (!held.holds) {
@@ -283,7 +284,7 @@ async function adoptAndCommit({ top, prefix, name, cacheRoot, paths, n, mergeSha
   }
   const count = (/** @type {PathPlan["outcome"]} */ o) => rows.filter((r) => r.outcome === o).length;
   if (rows.length === 0) record("PASS", "post-merge-adopt", "nothing to adopt");
-  else record("PASS", "post-merge-adopt", `${count("ADOPT")} to adopt, ${count("STAMP")} to stamp, ${count("ALREADY")} already adopted`, details);
+  else record("PASS", "post-merge-adopt", `${count("ADOPT")} to adopt, ${count("STAMP")} to stamp, ${count("ALREADY")} already adopted${count("SUPERSEDED") ? `, ${count("SUPERSEDED")} superseded by a later release` : ""}`, details);
 
   // 4. Signing, only when there is something to commit.
   const commit = rows.filter((r) => r.outcome === "ADOPT" || r.outcome === "STAMP").sort((a, b) => (a.repoPath < b.repoPath ? -1 : a.repoPath > b.repoPath ? 1 : 0));

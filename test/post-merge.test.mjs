@@ -486,6 +486,117 @@ test("post-merge-adopt: pub ≠ post → FAIL changed upstream after the merge",
   });
 });
 
+// ---- SUPERSEDED: a later release changed a path after the merge, and HEAD holds what is published now
+
+const LATER_CL = POST_CL.replace("## [Initial", "## [Later] - 2026-12-01\n\n- A later release\n\n## [Initial");
+/** Land another release of alpha on the fake upstream. @param {any} fx @param {Record<string, string>} files */
+async function releaseLater(fx, files) {
+  await commit(fx.up.work, Object.fromEntries(Object.entries(files).map(([p, c]) => [`extensions/${NAME}/${p}`, c])), "a later release");
+  await g(fx.up.work, ["push", "-q", fx.up.bare, "HEAD:main"]);
+}
+
+test("SUPERSEDED: HEAD holds the later release's file → PASS, nothing to commit; a git filter on the path does not matter", async () => {
+  await withFixture({ upstream: { "CHANGELOG.md": LATER_CL } }, async (fx) => {
+    await commit(fx.top, { "CHANGELOG.md": LATER_CL, "metadata/x-1.png": POST_PNG, ".gitattributes": "CHANGELOG.md ident\n" }, "sync with published");
+    const r = await pm(fx);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(fileRow(r, "CHANGELOG.md").outcome, "SUPERSEDED");
+    assert.equal(fileRow(r, "metadata/x-1.png").outcome, "ALREADY");
+    assert.equal(r.by["post-merge-adopt"].message, "0 to adopt, 0 to stamp, 1 already adopted, 1 superseded by a later release");
+    assert.equal(r.by["post-merge-commit"].message, "nothing to commit");
+  });
+});
+
+test("SUPERSEDED: a real run records complete, with a remote and without, and changes nothing else", async () => {
+  for (const remote of [true, false]) {
+    await withFixture({ key: "registered", remote, upstream: { "CHANGELOG.md": LATER_CL } }, async (fx) => {
+      await commit(fx.top, { "CHANGELOG.md": LATER_CL, "metadata/x-1.png": POST_PNG }, "sync with published");
+      if (remote) await g(fx.top, ["push", "-q", "origin", "main"]);
+      const state = async () => { const { files, index, refs, head } = await snapshot(fx.top); return { files, index, refs, head, remote: remote ? await remoteMain(fx) : null }; };
+      const before = await state();
+      const r = await pm(fx, APPLY);
+      assert.equal(r.by["post-merge-record"].verdict, "PASS", r.stdout);
+      assert.equal(r.by["post-merge-record"].message, remote ? `complete: ${fx.bare} refs/heads/main holds every rewritten file, as published now` : "complete: no remote to push to, and main holds every rewritten file, as published now");
+      assert.equal((await readRecord(fx.root, N))?.outcome, "complete");
+      assert.deepEqual(await state(), before);
+    });
+  }
+});
+
+test("SUPERSEDED: the remote is behind HEAD → not complete, no record", async () => {
+  await withFixture({ key: "registered", upstream: { "CHANGELOG.md": LATER_CL } }, async (fx) => {
+    await commit(fx.top, { "CHANGELOG.md": POST_CL, "metadata/x-1.png": POST_PNG }, "adopted by hand");
+    await g(fx.top, ["push", "-q", "origin", "main"]);
+    await commit(fx.top, { "CHANGELOG.md": LATER_CL }, "sync with published, not pushed");
+    const r = await pm(fx, APPLY);
+    assertNoRecord(r, `not complete: ${fx.bare} refs/heads/main does not hold the published CHANGELOG.md`);
+    assert.equal(await readRecord(fx.root, N), null);
+  });
+});
+
+test("SUPERSEDED with ADOPT: a refused push is retried and recorded; after another release the retry refuses", async () => {
+  for (const another of [false, true]) {
+    await withFixture({ key: "registered", upstream: { "CHANGELOG.md": LATER_CL } }, async (fx) => {
+      await commit(fx.top, { "CHANGELOG.md": LATER_CL }, "sync the changelog");
+      await g(fx.top, ["push", "-q", "origin", "main"]);
+      const hook = join(fx.top, ".git", "hooks", "pre-push");
+      script(hook, "exit 1");
+      const remote = await remoteMain(fx);
+      const first = await pm(fx, APPLY);
+      assert.equal(first.by["post-merge-push"]?.verdict, "ERROR", first.stdout);
+      assert.equal(first.by["post-merge-commit"].verdict, "PASS");
+      const sha = await rev(fx, "HEAD");
+      rmSync(hook);
+      if (another) await releaseLater(fx, { "CHANGELOG.md": `${LATER_CL}\n- and another\n` });
+      const r = await pm(fx, APPLY);
+      if (another) {
+        assertAdoptFail(r, "CHANGELOG.md", /^changed upstream after the merge$/);
+        assert.equal(await remoteMain(fx), remote);
+        assert.equal(await readRecord(fx.root, N), null);
+      } else {
+        assert.equal(r.by["post-merge-push"].message, `pushed ${sha.slice(0, 7)} to ${fx.bare} refs/heads/main`);
+        assert.equal(r.by["post-merge-record"].verdict, "PASS", r.stdout);
+      }
+    });
+  }
+});
+
+test("SUPERSEDED: a later release removed the file, and so did HEAD; the destination must have removed it too", async () => {
+  for (const mono of [false, true]) {
+    await withFixture({ key: "registered", mono, upstream: { "metadata/x-1.png": null } }, async (fx) => {
+      const at = (/** @type {string} */ p) => (mono ? `extensions/${NAME}/${p}` : p);
+      await commit(fx.top, { [at("CHANGELOG.md")]: POST_CL, ...(mono ? { "metadata/x-1.png": PRE_PNG } : {}) }, "adopted by hand");
+      await g(fx.top, ["push", "-q", "origin", "main"]);
+      await g(fx.top, ["rm", "-q", at("metadata/x-1.png")]);
+      await g(fx.top, ["commit", "-q", "-m", "drop the screenshot"]);
+      const first = await pm(fx, APPLY);
+      assert.equal(fileRow(first, "metadata/x-1.png").outcome, "SUPERSEDED", first.stdout);
+      assertNoRecord(first, `not complete: ${fx.bare} refs/heads/main still holds ${at("metadata/x-1.png")}, which a later release removed`);
+      await g(fx.top, ["push", "-q", "origin", "main"]);
+      assert.equal((await pm(fx, APPLY)).by["post-merge-record"].verdict, "PASS");
+    });
+  }
+});
+
+test("not SUPERSEDED: HEAD at raycastbot's rewrite but behind the later release, a symlink on disk, or an unpublished extension → FAIL, no record", async () => {
+  await withFixture({ key: "registered", upstream: { "CHANGELOG.md": LATER_CL } }, async (fx) => {
+    await commit(fx.top, { "CHANGELOG.md": POST_CL, "metadata/x-1.png": POST_PNG }, "adopted by hand");
+    assertAdoptFail(await pm(fx, APPLY), "CHANGELOG.md", /^changed upstream after the merge$/);
+    await commit(fx.top, { "CHANGELOG.md": LATER_CL }, "sync with published");
+    rmSync(join(fx.top, "CHANGELOG.md"));
+    symlinkSync("elsewhere.md", join(fx.top, "CHANGELOG.md"));
+    assertAdoptFail(await pm(fx, APPLY), "CHANGELOG.md", /is a symlink/);
+    assert.equal(await readRecord(fx.root, N), null);
+  });
+  await withFixture({ key: "registered" }, async (fx) => {
+    await g(fx.top, ["rm", "-q", "CHANGELOG.md", "metadata/x-1.png"]);
+    await g(fx.top, ["commit", "-q", "-m", "drop both"]);
+    _setUpstreamForTests({ url: fx.up.url, probe: async () => false });
+    assertAdoptFail(await pm(fx, APPLY), "CHANGELOG.md", /^changed upstream after the merge$/);
+    assert.equal(await readRecord(fx.root, N), null);
+  });
+});
+
 test("post-merge-adopt: head = post → ALREADY, and nothing to commit", async () => {
   await withFixture({}, async (fx) => {
     await commit(fx.top, { "CHANGELOG.md": POST_CL, "metadata/x-1.png": POST_PNG }, "adopted by hand");

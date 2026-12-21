@@ -1,6 +1,6 @@
 // `rx post-merge` step 3, one path at a time (docs/commands.md § rx post-merge, the outcome table):
 // read the four local and published sides, check that no filter or conversion applies, and decide
-// ALREADY, ADOPT, STAMP or FAIL by the first row that matches. Read only.
+// SUPERSEDED, ALREADY, ADOPT, STAMP or FAIL by the first row that matches. Read only.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,21 +16,24 @@ import { blobBytes, filteredHash, fsStep, indexSide, repoPathOf, sameSide, sideT
  * @typedef {{
  *   path: string,
  *   repoPath: string,
- *   outcome: "ADOPT" | "STAMP" | "ALREADY" | "FAIL",
+ *   outcome: "ADOPT" | "STAMP" | "ALREADY" | "SUPERSEDED" | "FAIL",
  *   pre: Side | null,
  *   post: Side,
  *   pub: Side | null,
  *   head: Side | null,
  *   index: Side | null,
  *   work: Side | null,
+ *   want: Side | null,
  *   reason: string | null,
  *   hint: string | null,
  *   bytes: Buffer | null,
  *   stamp: { unstamped: string, stamped: string } | null,
  * }} PathPlan
+ *   `want` is what a finished cleanup holds at this path: `pub` when SUPERSEDED (null when a later
+ *   release removed the file), else `post`.
  *   `hint` is a second line of advice for a FAIL (the next step to take), or null.
- *   `bytes` are the canonical `post` bytes from the cache (null when the path FAILed before they
- *   were read). `stamp` is set for a STAMP path: the one heading line to replace on disk.
+ *   `bytes` are the canonical `post` bytes from the cache (null when the path was decided before
+ *   they were read). `stamp` is set for a STAMP path: the one heading line to replace on disk.
  */
 
 /**
@@ -48,13 +51,16 @@ export async function decidePath({ top, prefix, cacheRoot, name }, { path, pre, 
   const { side: work, parentProblem } = workSide(top, repoPath);
 
   /** @type {PathPlan} */
-  const plan = { path, repoPath, outcome: "FAIL", pre, post, pub, head, index, work, reason: null, hint: null, bytes: null, stamp: null };
+  const plan = { path, repoPath, outcome: "FAIL", pre, post, pub, head, index, work, want: post, reason: null, hint: null, bytes: null, stamp: null };
   /** @param {string} reason @param {string | null} [hint] */
   const fail = (reason, hint = null) => ({ ...plan, outcome: /** @type {const} */ ("FAIL"), reason, hint });
 
   for (const s of [pre, post, pub, head, index, work]) if (s && s.type !== "file") return fail(`${path} is a ${s.type}; rx adopts only regular files`);
   if (parentProblem) return fail(`${path} cannot be adopted: ${parentProblem}; rx adopts only regular files`);
   if (unmerged) return fail(`${path} has an unmerged index entry; finish the merge first`);
+  // A later release changed this path. HEAD already holds what is published now, so rx writes nothing;
+  // a HEAD that does not is behind it, and stays a FAIL.
+  if (cacheRoot && !sameSide(pub, post) && sameSide(head, pub)) return { ...plan, outcome: "SUPERSEDED", want: pub };
   if (!sameSide(pub, post)) return fail("changed upstream after the merge", "run rx stale, then pull-contributions");
 
   // The canonical post bytes, from the cache, raw; their hash must be post.

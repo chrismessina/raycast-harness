@@ -5,6 +5,7 @@
 ### Fixed
 
 - `rx shortcuts check` flags `⌘A` on a List, Grid or Detail action (`shortcut-reserved`): Raycast strips it as reserved.
+- `rx post-merge` closes a PR after a later release, once the checkout holds what is published now.
 
 ## 0.8.0
 

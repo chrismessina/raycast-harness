@@ -44,8 +44,8 @@ export function buildRows({ checkouts, authored, inbound, now }) {
 
 /**
  * Is there nothing left to do for this merged PR? A checkout recorded its cleanup, it touched no
- * extension, or a later PR of the same extensions merged: every release rewrites CHANGELOG.md, so
- * `rx post-merge` refuses the older one from then on and its row could never clear.
+ * extension, or a later PR of the same extensions merged: every release rewrites CHANGELOG.md, so the
+ * later PR's cleanup brings the checkout past the older one's.
  * @param {Pr} p @param {Pr[]} authored @param {Checkout[]} checkouts
  */
 function isSettled(p, authored, checkouts) {

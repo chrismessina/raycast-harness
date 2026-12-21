@@ -55,7 +55,7 @@ export async function qualifyHead({ top, n, rows }) {
     changed.add(path);
   }
   if (changed.size === 0) return { status: "mismatch" };
-  for (const r of rows) if (!changed.has(r.repoPath) && !sameSide(await treeSide(top, sha, r.repoPath), r.post)) return { status: "mismatch" };
+  for (const r of rows) if (!changed.has(r.repoPath) && !sameSide(await treeSide(top, sha, r.repoPath), r.want)) return { status: "mismatch" };
   return { status: "ok", sha, parent };
 }
 
