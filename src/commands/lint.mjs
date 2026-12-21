@@ -3,7 +3,8 @@
 //
 // It uses the extension's own `eslint` and `@typescript-eslint/parser` (both come with
 // `@raycast/eslint-config`), so it runs code from the extension's node_modules, as `npm run lint`
-// would. The extension's ESLint config is not loaded and its `eslint-disable` comments are not
+// would. Like `--extension-typescript` (src/typescript.mjs), that is opt-in: without
+// `--extension-eslint` nothing is loaded and the command is ERROR tooling. The extension's ESLint config is not loaded and its `eslint-disable` comments are not
 // honored: rx reports, and the person reading decides. One result per rule: PASS, or WARN (an
 // advisory rule) or FAIL (a defect rule) with every site in the details.
 
@@ -30,9 +31,10 @@ export const spec = {
   root: "required",
   flags: {
     "--root": { type: "string", value: "<dir>", help: "extension root" },
+    "--extension-eslint": { type: "boolean", help: "load and run the extension's installed eslint and @typescript-eslint/parser (its code runs, as `npm run lint` would); required" },
   },
   network: "none",
-  state: "none (read-only). Runs the extension's installed eslint and @typescript-eslint/parser, as `npm run lint` would; does not load its ESLint config",
+  state: "none (writes nothing). With --extension-eslint it runs the extension's installed eslint and @typescript-eslint/parser, as `npm run lint` would; it does not load the extension's ESLint config",
   checks: Object.fromEntries(Object.entries(plugin.rules).map(([name, rule]) => [name, {
     description: rule.meta?.docs?.description ?? name,
     levels: LEVELS[name] === "warn" ? ["PASS", "WARN", "N/A"] : ["PASS", "FAIL", "N/A"],
@@ -41,11 +43,11 @@ export const spec = {
     files: "number of source files under src/ that were linted (tests, mocks and .d.ts files are left out)",
     eslint: "string | null — version of the extension's eslint; null when there was nothing to lint",
   },
-  examples: ["rx lint", "rx lint --root ../raycast-brew --json"],
+  examples: ["rx lint --extension-eslint", "rx lint --extension-eslint --root ../raycast-brew --json"],
 };
 
 /** @type {import("../cli.mjs").CommandModule["run"]} */
-export async function run({ root: resolvedRoot, results }) {
+export async function run({ root: resolvedRoot, args, results }) {
   const root = /** @type {string} */ (resolvedRoot);
   const names = Object.keys(plugin.rules);
   const src = join(root, "src");
@@ -58,6 +60,8 @@ export async function run({ root: resolvedRoot, results }) {
     return { data: { files: 0, eslint: null } };
   }
 
+  if (args.flags["--extension-eslint"] !== true)
+    throw new RxError("rx lint runs the extension's own eslint and @typescript-eslint/parser; pass --extension-eslint to allow it", { id: "tooling" });
   const { ESLint, parser } = loadFromExtension(root);
   const eslint = new ESLint({
     cwd: root,
