@@ -1,4 +1,5 @@
-// `rx audit record --preset f --entries f [--root d]` · `rx audit show [--root d]`
+// `rx audit record --preset f --entries f [--root d]` · `rx audit show [--root d]` ·
+// `rx audit template --preset f --out f [--root d]`
 // (docs/commands.md §4.9; plan-review-1 #3, plan-review-2 F4 and F9; Q2). The judgment evidence
 // the receipt cannot hold, validated against the preset and the current gates run:
 //
@@ -37,11 +38,12 @@
 // `guard` verifies before anything else. Evidence text may span lines: it goes into details, messages stay one
 // line.
 
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { attest, inspectKey, loadOrCreateKey, verifyAttestation } from "../attest.mjs";
 import { auditBindingProblem, receiptBindingProblem, receiptFailures } from "../binding.mjs";
 import { RxError } from "../errors.mjs";
+import { git } from "../git.mjs";
 import { computeFingerprints, diffFingerprints } from "../fingerprint.mjs";
 import { loadPreset } from "../preset/load.mjs";
 import { buildApplyContext, loadSources, readLockfile, readPublished } from "../preflight/context.mjs";
@@ -72,11 +74,11 @@ const RECORD_CHECKS = {
 /** @type {import("../cli.mjs").CommandSpec} */
 export const spec = {
   name: "audit",
-  summary: "record (validate and write) or show the agent audit that rx guard requires beside the gates receipt",
+  summary: "record (validate and write) or show the agent audit that rx guard requires beside the gates receipt, or write a template of its entries file",
   root: "required",
   flags: { "--root": { type: "string", value: "<dir>", help: "extension root" } },
   network: "none",
-  state: "record deletes then writes repo/audit.json (attested with the rx key, created on first need at $XDG_CONFIG_HOME/raycast-harness/attest.key) and reads repo/receipt.json (its attestation, subject, generation and fingerprint), the root's generation file under $XDG_CONFIG_HOME/raycast-harness/generations/ and repo/stale/baseline.json; rotates nothing; show reads the same and creates nothing",
+  state: "record deletes then writes repo/audit.json (attested with the rx key, created on first need at $XDG_CONFIG_HOME/raycast-harness/attest.key) and reads repo/receipt.json (its attestation, subject, generation and fingerprint), the root's generation file under $XDG_CONFIG_HOME/raycast-harness/generations/ and repo/stale/baseline.json; rotates nothing; show reads the same and creates nothing; template writes only its --out file",
   subcommands: {
     record: {
       name: "record",
@@ -99,6 +101,30 @@ export const spec = {
       },
       examples: ["rx audit record --preset presets/chrismessina.json --entries ../audit-entries.json"],
     },
+    template: {
+      name: "template",
+      summary: "write the entries file record needs as stubs: one rule entry per rule it requires, one disposition per stale / png row (keys filled in), one verification per external effect; judgments left empty, which record refuses",
+      flags: {
+        "--root": { type: "string", value: "<dir>", help: "extension root" },
+        "--preset": { type: "string", value: "<file>", required: true, help: "preset JSON: the same one rx gates and rx audit record use" },
+        "--out": { type: "string", value: "<file>", required: true, help: "where to write the JSON array; must be a new file outside the extension root and the git directory" },
+      },
+      state: "writes only --out (a new file; never overwrites); reads repo/receipt.json and the root's generation file, and reads the published copy under the upstream cache's reader lock; writes nothing under repo/, never deletes audit.json and never creates the attestation key",
+      checks: {
+        "audit-template": "PASS when the stubs are written to --out (details: each disposition row and the disposition it takes, then the record command)",
+        "audit-receipt": RECORD_CHECKS["audit-receipt"],
+        ...png.spec.checks,
+      },
+      data: {
+        written: "boolean — --out written",
+        out: "string | null — the absolute path written",
+        entries: "number — rule entry stubs",
+        dispositions: "number — disposition stubs",
+        verifications: "number — verification stubs",
+        applicable: "string[] — the rule ids that need an entry",
+      },
+      examples: ["rx audit template --preset presets/chrismessina.json --out ../audit-entries.json"],
+    },
     show: {
       name: "show",
       summary: "print the recorded audit and whether it still matches the current receipt",
@@ -115,6 +141,7 @@ export const spec = {
 /** @type {import("../cli.mjs").CommandModule["run"]} */
 export async function run(ctx) {
   if (ctx.args.subcommand === "show") return show(ctx);
+  if (ctx.args.subcommand === "template") return template(ctx);
   return record(ctx);
 }
 
@@ -203,65 +230,15 @@ async function recordWith(ctx, auditPath, rules) {
   const file = readEntries(entriesPath);
 
   // 3. The receipt this audit is tied to. Missing, malformed, incomplete or stale → ERROR.
-  const found = await readReceipt(root);
-  if (!found) {
-    results.error("audit-receipt", `no receipt at ${await repoStatePathReadOnly(root, "receipt.json")}; run rx gates first`);
-    return empty(null);
-  }
-  const { receipt } = found;
-  const forged = verifyAttestation(receipt, key, { name: "receipt.json", rerun: "rx gates, then rx audit record" });
-  if (forged) {
-    results.error("audit-receipt", forged);
-    return empty(null);
-  }
-  const problem = validateReceipt(receipt, { version });
-  if (problem) {
-    results.error("audit-receipt", `${problem} (${found.path}); run rx gates again`);
-    return empty(null);
-  }
-  const unbound = await receiptBindingProblem(receipt, root);
-  if (unbound) {
-    results.error("audit-receipt", unbound);
-    return empty(null);
-  }
-  const fresh = await computeFingerprints({ root, version, presetPath: receipt.inputs.preset, forbiddenPath: receipt.inputs.forbidden });
-  const drift = diffFingerprints(receipt.fingerprints, fresh);
-  if (drift.length) {
-    results.error("audit-receipt", `the receipt at ${found.path} is stale: ${drift.filter((d) => d !== "combined").join(", ") || "fingerprints"} changed since rx gates ran; run rx gates again`);
-    return empty(fresh.combined);
-  }
-  const failures = receiptFailures(receipt);
-  if (failures) {
-    results.error("audit-receipt", failures);
-    return empty(fresh.combined);
-  }
-  if (resolve(loaded.path) !== resolve(receipt.inputs.preset)) {
-    results.error("audit-receipt", `--preset ${loaded.path} is not the preset the receipt was written with (${receipt.inputs.preset}); run rx gates with this preset or pass that one`);
-    return empty(fresh.combined);
-  }
-  // The rules rx gates brought current must be the rules this recording judges against.
-  const stamp = stampOf(rules);
-  const rulesMoved = receiptRulesProblem(receipt.greptileRules, stamp);
-  if (rulesMoved) {
-    results.error("audit-receipt", rulesMoved);
-    return empty(fresh.combined);
-  }
+  const current = await currentReceipt(ctx, loaded, key, rules);
+  if (!current.ok) return empty(current.fingerprint);
+  const { receipt, fresh, stamp } = current;
 
   // 4. Applicability over the extension, exactly as preflight computes it.
-  /** @type {any} */
-  let pkg;
-  try {
-    pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  } catch (e) {
-    throw new RxError(`cannot read ${join(root, "package.json")}: ${/** @type {Error} */ (e).message}`, { id: "input" });
-  }
-  if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) throw new RxError(`${join(root, "package.json")} is not a JSON object`, { id: "input" });
-  const applyCtx = buildApplyContext({ pkg, owner: loaded.preset.owner, sources: loadSources(root), lock: readLockfile(root), published: await readPublished(root) });
-  const applicable = applicableRules(loaded, applyCtx);
+  const { applicable, effects } = await applicability(root, loaded);
   const known = knownRuleIds(loaded);
   const unknown = file.entries.filter((e) => !known.has(e.id)).map((e) => e.id);
   if (unknown.length) throw new RxError(`--entries ${entriesPath}: unknown rule id(s) ${unknown.join(", ")} (preset rule ids, or ${GREPTILE_PREFIX}<rule> for Greptile judgment rules)`, { id: "input" });
-  const effects = effectsOf(applyCtx);
 
   // 5. Embedded evidence: shortcuts (F4) and png against the receipt's published copy.
   /** @type {Record<string, string | boolean>} */
@@ -270,42 +247,7 @@ async function recordWith(ctx, auditPath, rules) {
   const sc = await runStep(shortcuts, ctx, { root, flags: scFlags, subcommand: "check" });
   results.merge(sc.results);
   const staleData = receipt.data.stale;
-  /** @type {Record<string, string>} */
-  const pngFlags = { "--root": root };
-  /** @type {import("../verdict.mjs").Result[]} */
-  let pngResults = [];
-  /** @type {any[]} */
-  let pngFiles = [];
-  const runPng = async () => {
-    const pngRun = await runStep(png, ctx, { root, flags: pngFlags });
-    results.merge(pngRun.results);
-    pngResults = pngRun.results.items;
-    pngFiles = /** @type {any[]} */ (pngRun.data.files ?? []);
-  };
-  if (staleData.published === true) {
-    // The receipt's exact baseline, read through the published-copy service: validated and read
-    // under one hold of the upstream lock, so the png evidence is against the copy gates judged.
-    let entered = false;
-    try {
-      if (typeof staleData.name !== "string") throw new PublishedCopyChanged(staleData.name, staleData.baseline);
-      await withPublishedCopy({ name: staleData.name, expectedBaseline: String(staleData.baseline) }, async (copy) => {
-        entered = true;
-        pngFlags["--published"] = /** @type {string} */ (copy.directory);
-        await runPng();
-      });
-    } catch (e) {
-      if (e instanceof PublishedCopyChanged) {
-        results.error("png", e.message);
-        pngResults = results.items.filter((r) => r.id === "png");
-      } else if (!entered && e instanceof RxError && e.id === "github") {
-        // The lock wait gave up: reported as the png step's own ERROR, as when png held the lock.
-        const r = new Results();
-        r.error(e.id, e.message);
-        results.merge(r);
-        pngResults = r.items;
-      } else throw e;
-    }
-  } else await runPng();
+  const { pngResults, pngFiles } = await pngAgainstReceipt(ctx, staleData);
   const required = [...pngDispositions(pngFiles), ...staleDispositions(staleData)];
   const given = new Map(file.dispositions.map((x) => [dispositionKey(x), x]));
 
@@ -381,6 +323,190 @@ async function recordWith(ctx, auditPath, rules) {
     data: { written: true, fingerprint: fresh.combined, entries: file.entries.length, blocking: d.blocking, reportOnly: d.reportOnly, dispositions: required.length - d.unresolved.length, applicable: applicable.map((a) => a.id) },
     fingerprint: fresh.combined,
   };
+}
+
+/**
+ * The receipt an audit (or its template) is tied to, checked in the guard's order with the guard's
+ * own sentences. On any problem one `ERROR audit-receipt` is recorded and `ok` is false.
+ * @param {import("../cli.mjs").CommandContext} ctx
+ * @param {import("../preset/load.mjs").LoadedPreset} loaded
+ * @param {import("../attest.mjs").KeyState} key
+ * @param {import("../greptile/rules.mjs").LoadedRules} rules the snapshot pinned for this run
+ * @returns {Promise<{ ok: true, receipt: any, fresh: Awaited<ReturnType<typeof computeFingerprints>>, stamp: ReturnType<typeof stampOf> } | { ok: false, fingerprint: string | null }>}
+ */
+async function currentReceipt({ results, version, root: r }, loaded, key, rules) {
+  const root = /** @type {string} */ (r);
+  const fail = (/** @type {string} */ message, /** @type {string | null} */ fingerprint = null) => {
+    results.error("audit-receipt", message);
+    return /** @type {{ ok: false, fingerprint: string | null }} */ ({ ok: false, fingerprint });
+  };
+  const found = await readReceipt(root);
+  if (!found) return fail(`no receipt at ${await repoStatePathReadOnly(root, "receipt.json")}; run rx gates first`);
+  const { receipt } = found;
+  const forged = verifyAttestation(receipt, key, { name: "receipt.json", rerun: "rx gates, then rx audit record" });
+  if (forged) return fail(forged);
+  const problem = validateReceipt(receipt, { version });
+  if (problem) return fail(`${problem} (${found.path}); run rx gates again`);
+  const unbound = await receiptBindingProblem(receipt, root);
+  if (unbound) return fail(unbound);
+  const fresh = await computeFingerprints({ root, version, presetPath: receipt.inputs.preset, forbiddenPath: receipt.inputs.forbidden });
+  const drift = diffFingerprints(receipt.fingerprints, fresh);
+  if (drift.length) return fail(`the receipt at ${found.path} is stale: ${drift.filter((d) => d !== "combined").join(", ") || "fingerprints"} changed since rx gates ran; run rx gates again`, fresh.combined);
+  const failures = receiptFailures(receipt);
+  if (failures) return fail(failures, fresh.combined);
+  if (resolve(loaded.path) !== resolve(receipt.inputs.preset)) return fail(`--preset ${loaded.path} is not the preset the receipt was written with (${receipt.inputs.preset}); run rx gates with this preset or pass that one`, fresh.combined);
+  // The rules rx gates brought current must be the rules this recording judges against.
+  const stamp = stampOf(rules);
+  const rulesMoved = receiptRulesProblem(receipt.greptileRules, stamp);
+  if (rulesMoved) return fail(rulesMoved, fresh.combined);
+  return { ok: true, receipt, fresh, stamp };
+}
+
+/**
+ * The rules an audit must cover and the external effects it must verify, from the extension's
+ * applicability context exactly as preflight computes it.
+ * @param {string} root @param {import("../preset/load.mjs").LoadedPreset} loaded
+ */
+async function applicability(root, loaded) {
+  /** @type {any} */
+  let pkg;
+  try {
+    pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  } catch (e) {
+    throw new RxError(`cannot read ${join(root, "package.json")}: ${/** @type {Error} */ (e).message}`, { id: "input" });
+  }
+  if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) throw new RxError(`${join(root, "package.json")} is not a JSON object`, { id: "input" });
+  const applyCtx = buildApplyContext({ pkg, owner: loaded.preset.owner, sources: loadSources(root), lock: readLockfile(root), published: await readPublished(root) });
+  return { applicable: applicableRules(loaded, applyCtx), effects: effectsOf(applyCtx) };
+}
+
+/**
+ * `rx png` run in-process against the receipt's published copy; its results are merged into
+ * ctx.results. A published receipt is read at its exact baseline through the published-copy
+ * service, validated and read under one hold of the upstream lock, so the png outcomes are against
+ * the copy gates judged.
+ * @param {import("../cli.mjs").CommandContext} ctx @param {any} staleData receipt.data.stale
+ */
+async function pngAgainstReceipt(ctx, staleData) {
+  const { results } = ctx;
+  const root = /** @type {string} */ (ctx.root);
+  /** @type {Record<string, string>} */
+  const pngFlags = { "--root": root };
+  /** @type {import("../verdict.mjs").Result[]} */
+  let pngResults = [];
+  /** @type {any[]} */
+  let pngFiles = [];
+  const runPng = async () => {
+    const pngRun = await runStep(png, ctx, { root, flags: pngFlags });
+    results.merge(pngRun.results);
+    pngResults = pngRun.results.items;
+    pngFiles = /** @type {any[]} */ (pngRun.data.files ?? []);
+  };
+  if (staleData.published === true) {
+    let entered = false;
+    try {
+      if (typeof staleData.name !== "string") throw new PublishedCopyChanged(staleData.name, staleData.baseline);
+      await withPublishedCopy({ name: staleData.name, expectedBaseline: String(staleData.baseline) }, async (copy) => {
+        entered = true;
+        pngFlags["--published"] = /** @type {string} */ (copy.directory);
+        await runPng();
+      });
+    } catch (e) {
+      if (e instanceof PublishedCopyChanged) {
+        results.error("png", e.message);
+        pngResults = results.items.filter((r) => r.id === "png");
+      } else if (!entered && e instanceof RxError && e.id === "github") {
+        // The lock wait gave up: reported as the png step's own ERROR, as when png held the lock.
+        const r = new Results();
+        r.error(e.id, e.message);
+        results.merge(r);
+        pngResults = r.items;
+      } else throw e;
+    }
+  } else await runPng();
+  return { pngResults, pngFiles };
+}
+
+/**
+ * The real path `file` would have: the real path of its nearest existing ancestor joined with the
+ * rest, so a file not yet written is still resolved through symlinked directories.
+ * @param {string} file absolute
+ */
+function realTarget(file) {
+  /** @type {string[]} */
+  const rest = [];
+  let at = file;
+  for (;;) {
+    try {
+      return join(realpathSync(at), ...rest);
+    } catch {
+      const up = dirname(at);
+      if (up === at) return file;
+      rest.unshift(basename(at));
+      at = up;
+    }
+  }
+}
+
+/** Is `file` (real path) at or under `dir` (real path)? @param {string} file @param {string} dir */
+const under = (file, dir) => file === dir || file.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+
+/**
+ * Refuse an `--out` the template must not write: inside the extension root (ray publish would copy
+ * it), inside the repository's git directory (rx state lives there), an existing file (a filled-in
+ * entries file is never overwritten), or one whose directory does not exist.
+ * @param {string} out absolute @param {string} root
+ */
+async function checkOut(out, root) {
+  const real = realTarget(out);
+  // The git directory first: in a plain checkout it sits inside the root, and its reason is the
+  // more specific one.
+  for (const flag of ["--git-dir", "--git-common-dir"]) {
+    const g = await git(["rev-parse", "--path-format=absolute", flag], { cwd: root, allowFail: true });
+    if (g.code === 0 && g.stdout && under(real, realTarget(g.stdout))) throw new RxError(`--out ${out} is inside the git directory ${g.stdout}; rx keeps its state there, so write the template outside it`, { id: "input" });
+  }
+  if (under(real, realTarget(root))) throw new RxError(`--out ${out} is inside the extension root ${root}; ray publish would copy it, so keep it outside (the payload fingerprint would also change)`, { id: "input" });
+  if (existsSync(out)) throw new RxError(`--out ${out} already exists; the template never overwrites a file (it may hold filled-in entries), so pass a new path or remove it`, { id: "input" });
+  const parent = dirname(out);
+  if (!existsSync(parent) || !statSync(parent).isDirectory()) throw new RxError(`--out ${out}: the directory ${parent} does not exist`, { id: "input" });
+}
+
+/** One argument as a POSIX shell word, quoted only when it needs it. @param {string} s */
+const shellArg = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
+
+/** @param {import("../cli.mjs").CommandContext} ctx */
+async function template(ctx) {
+  const { args, results, cwd } = ctx;
+  const root = /** @type {string} */ (ctx.root);
+  const empty = () => ({ data: { written: false, out: null, entries: 0, dispositions: 0, verifications: 0, applicable: [] } });
+
+  const loaded = loadPreset(/** @type {string} */ (args.flags["--preset"]), cwd);
+  const out = resolve(cwd, /** @type {string} */ (args.flags["--out"]));
+  await checkOut(out, root);
+
+  return withGreptileRulesSnapshot(async (rules) => {
+    // The receipt, read but never written, against the key as it is (never created here).
+    const current = await currentReceipt(ctx, loaded, inspectKey(), rules);
+    if (!current.ok) return empty();
+    const { applicable, effects } = await applicability(root, loaded);
+    const staleData = current.receipt.data.stale;
+    const { pngResults, pngFiles } = await pngAgainstReceipt(ctx, staleData);
+    // Without a png run the disposition rows would be incomplete: write nothing.
+    if (pngResults.some((r) => r.verdict === "ERROR")) return empty();
+    const required = [...pngDispositions(pngFiles), ...staleDispositions(staleData)];
+
+    const stubs = [
+      ...applicable.map((a) => ({ id: a.id, scope: "", result: "", evidence: "" })),
+      ...required.map((n) => ({ path: n.path, localHash: n.localHash, baseline: n.baseline, disposition: "", reason: "" })),
+      ...effects.map((e) => ({ verification: e, result: "", evidence: "" })),
+    ];
+    writeFileSync(out, JSON.stringify(stubs, null, 2) + "\n", { flag: "wx" });
+    results.pass("audit-template", `wrote ${out}: ${applicable.length} rule entr${applicable.length === 1 ? "y" : "ies"}, ${required.length} disposition(s), ${effects.length} verification(s) to fill in`, [
+      ...required.map((n) => ({ file: n.path, text: `${n.kind}: disposition ${deletesPublished(n.kind) ? "remove-published" : "keep-local or adopt-published"}` })),
+      { text: `then: rx audit record --root ${shellArg(root)} --preset ${shellArg(loaded.path)} --entries ${shellArg(out)}` },
+    ]);
+    return { data: { written: true, out, entries: applicable.length, dispositions: required.length, verifications: effects.length, applicable: applicable.map((a) => a.id) } };
+  });
 }
 
 /**

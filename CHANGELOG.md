@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- `rx audit template` writes the stub entries file `rx audit record` needs: rule ids, disposition keys and effects filled in, judgments left for you.
+
 ## 0.9.0
 
 ### New
