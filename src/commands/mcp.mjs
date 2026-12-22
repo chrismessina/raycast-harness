@@ -15,7 +15,7 @@
 
 import { resolve } from "node:path";
 import { ArgError, RxError } from "../errors.mjs";
-import { isObject } from "../util.mjs";
+import { isObject, shellWord } from "../util.mjs";
 import { claudeJsonPath, readProjects } from "../mcp/claude-json.mjs";
 import { extensionTest, slugsFor } from "../mcp/extension.mjs";
 import { McpConfigError, acquireLock, checkPolicy, mcpPaths, publishList, readList, releaseLock } from "../mcp/list.mjs";
@@ -320,7 +320,7 @@ async function setup({ args, cwd, env, results }) {
     /** @type {Detail[]} */
     const details = [
       ...removes.filter((n) => !union.includes(n)).map((n) => ({ text: `${esc(n)} is not in the list` })),
-      ...removes.filter((n) => union.includes(n)).map((n) => ({ text: `project files that already deny it keep it; use rx mcp allow ${esc(n)} --root <dir> per project` })),
+      ...removes.filter((n) => union.includes(n)).map((n) => ({ text: `project files that already deny it keep it; use rx mcp allow ${shellWord(n)} --root <dir> per project` })),
     ];
     const verdict = removes.some((n) => !union.includes(n)) ? "WARN" : "PASS";
     const summary = `${plural(after.length, "server", "servers")} (+${data.added.length}, −${data.removed.length})`;
@@ -518,7 +518,7 @@ async function apply({ args, root, env, results }, all) {
         `${plural(keepOn.length, "project", "projects")} already deny a server named after the extension; rx leaves it`,
         keepOn.flatMap((p) =>
           /** @type {any} */ (plans.get(p)).own.map((/** @type {{ name: string, slug: string }} */ k) => ({
-            text: `${esc(p.row.path)}: ${esc(k.name)} (slug ${k.slug}); rx mcp allow ${esc(k.name)} --root ${esc(p.row.path)} removes an exact entry; edit ${esc(p.row.file)} by hand for any other`,
+            text: `${esc(p.row.path)}: ${esc(k.name)} (slug ${k.slug}); rx mcp allow ${shellWord(k.name)} --root ${shellWord(p.row.path)} removes an exact entry; edit ${esc(p.row.file)} by hand for any other`,
           })),
         ),
       );
@@ -943,7 +943,7 @@ async function allow({ args, root, results }) {
       seq.record(
         "ERROR",
         "mcp-exception",
-        `removed the deny from ${esc(ins.file)} but could not record the exception; the next rx mcp apply denies ${esc(name)} again; run rx mcp allow ${esc(name)} --root ${esc(P)} again`,
+        `removed the deny from ${esc(ins.file)} but could not record the exception; the next rx mcp apply denies ${esc(name)} again; run rx mcp allow ${shellWord(name)} --root ${shellWord(P)} again`,
         [{ text: /** @type {string} */ (pub.error) }],
       );
     return { data };

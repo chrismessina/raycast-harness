@@ -6,6 +6,11 @@
 
 - `rx audit template` writes the stub entries file `rx audit record` needs: rule ids, disposition keys and effects filled in, judgments left for you.
 
+### Fixed
+
+- Commands rx prints quote their paths and server names, so `rx mcp allow 'claude.ai Fathom'` runs as pasted.
+- `rx audit record` and `rx guard` refuse `adopt-published`: it copied nothing, so your local file still shipped.
+
 ## 0.9.0
 
 ### New

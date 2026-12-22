@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { RxError } from "./errors.mjs";
 import { git, gitPath } from "./git.mjs";
+import { shellWord } from "./util.mjs";
 
 /**
  * Absolute path of a file or directory under the repo's rx state directory; creates the
@@ -61,8 +62,7 @@ async function stateBase(root) {
     /** @type {{ code: number, stderr: string } | null} */
     const probe = await git(["rev-parse", "--git-dir"], { cwd: root, allowFail: true, env: { ...process.env, LC_ALL: "C", LANGUAGE: "C" } }).catch(() => null);
     if (!probe || probe.code === 0 || !NOT_A_REPO.test(probe.stderr)) throw e;
-    const quoted = `'${root.replace(/'/g, `'\\''`)}'`;
-    throw new RxError(`${root} is not in a git repository, where rx keeps this extension's state; run: git -C ${quoted} init`, { id: "git" });
+    throw new RxError(`${root} is not in a git repository, where rx keeps this extension's state; run: git -C ${shellWord(root)} init`, { id: "git" });
   }
 }
 

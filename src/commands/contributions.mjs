@@ -24,6 +24,7 @@ import { parseChangelog, sameEntry, stampProblem } from "../changelog/parse.mjs"
 import { readPackageJson } from "../root.mjs";
 import { blobInHistory } from "./stale.mjs";
 import { RxError } from "../errors.mjs";
+import { shellWord } from "../util.mjs";
 import { run as exec } from "../exec.mjs";
 import { git, topLevel } from "../git.mjs";
 import { sideType } from "../post-merge/github.mjs";
@@ -178,9 +179,6 @@ async function mergeSides(dir, commitRev) {
 
 /** @typedef {import("../post-merge/github.mjs").Side} Side */
 
-/** A path as a shell word for a command to copy: bare when safe, else single-quoted. @param {string} p */
-const shellPath = (p) => (/^[\w./@+-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
-
 /**
  * `contribution-result`: every path under the extension (minus ray's skip list and the paths
  * still conflicted) whose merged result differs from ours, classified by its incoming side
@@ -230,7 +228,7 @@ async function checkResult(dir, publishedDir, refs, conflicted, results) {
       // removal takes it off disk too: the submission copies every file in the extension, tracked or
       // not, and -f because the merged result is staged. -f would also discard unstaged edits, so the
       // command first refuses while the file has any (Codex W2).
-      const restore = o ? `git checkout ${ours12} -- ${shellPath(path)}` : `git diff --quiet -- ${shellPath(path)} && git rm -f -- ${shellPath(path)}; ours has no such path, and this deletes the file`;
+      const restore = o ? `git checkout ${shellWord(ours12)} -- ${shellWord(path)}` : `git diff --quiet -- ${shellWord(path)} && git rm -f -- ${shellWord(path)}; ours has no such path, and this deletes the file`;
       text = `COMPOSITE result ${sideText(res)} matches neither ours ${sideText(o)} nor incoming ${sideText(i)}, and incoming is the published copy: review the delta against ours, and restore ours (${restore}) only once ours is shown to supersede it`;
     }
     rows.push({ path, outcome, ours: o, incoming: i, published, result: res });

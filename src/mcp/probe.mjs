@@ -5,6 +5,7 @@
 // is refused, so the probe fails closed.
 
 import { run } from "../exec.mjs";
+import { shellWord } from "../util.mjs";
 import { esc } from "./names.mjs";
 
 /** @typedef {{ ok: true } | { ok: false, reason: string }} ProbeResult */
@@ -18,9 +19,9 @@ const PROVENANCE = /^\tcom\.apple\.provenance\t *[0-9]+ ?$/;
 /** @param {string} file */
 const unparsable = (file) => ({ ok: /** @type {const} */ (false), reason: `rx cannot parse ls output for ${esc(file)}` });
 /** @param {string} file */
-const special = (file) => ({ ok: /** @type {const} */ (false), reason: `${esc(file)} has a setuid, setgid or sticky bit that rx's rename would drop; clear it (chmod u-s,g-s,-t ${esc(file)}) or edit the file by hand` });
+const special = (file) => ({ ok: /** @type {const} */ (false), reason: `${esc(file)} has a setuid, setgid or sticky bit that rx's rename would drop; clear it (chmod u-s,g-s,-t ${shellWord(file)}) or edit the file by hand` });
 /** @param {string} file */
-const acl = (file) => ({ ok: /** @type {const} */ (false), reason: `${esc(file)} has an ACL that rx's rename would drop; remove it (chmod -N ${esc(file)}) or edit the file by hand` });
+const acl = (file) => ({ ok: /** @type {const} */ (false), reason: `${esc(file)} has an ACL that rx's rename would drop; remove it (chmod -N ${shellWord(file)}) or edit the file by hand` });
 
 /** stdout split on LF, without the one empty string after the final newline. @param {string} out */
 function lines(out) {
@@ -65,13 +66,13 @@ export function parseDarwinLs(out, file, expect) {
     return { ok: false, reason: `ls reports ${esc(file)} as owned by ${tokens[2]}:${tokens[3]}, not ${expect.uid}:${expect.gid}; run the command again` };
   const flags = tokens[4];
   if (flags === undefined) return unparsable(file);
-  if (flags !== "-") return { ok: false, reason: `${esc(file)} has file flags ${esc(flags)} that rx's rename would drop; clear them (chflags 0 ${esc(file)}) or edit the file by hand` };
+  if (flags !== "-") return { ok: false, reason: `${esc(file)} has file flags ${esc(flags)} that rx's rename would drop; clear them (chflags 0 ${shellWord(file)}) or edit the file by hand` };
   for (const line of ls.slice(1)) {
     if (PROVENANCE.test(line)) continue;
     if (/^ [0-9]+: /.test(line)) return acl(file);
     if (line.startsWith("\t")) {
       const name = line.slice(1).split("\t")[0];
-      return { ok: false, reason: `${esc(file)} has extended attribute ${esc(name)} that rx's rename would drop; remove it (xattr -d ${esc(name)} ${esc(file)}) or edit the file by hand` };
+      return { ok: false, reason: `${esc(file)} has extended attribute ${esc(name)} that rx's rename would drop; remove it (xattr -d ${shellWord(name)} ${shellWord(file)}) or edit the file by hand` };
     }
     return unparsable(file);
   }

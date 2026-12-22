@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ignoredPredicate } from "../preflight/gitignore.mjs";
-import { isObject } from "../util.mjs";
+import { isObject, shellWord } from "../util.mjs";
 import { McpConfigError, syncDir } from "./list.mjs";
 import { BackupError, writeBackup } from "./backup.mjs";
 import { belongsTo } from "./extension.mjs";
@@ -126,7 +126,7 @@ async function inspect(path, o) {
   // 3. Metadata probe.
   if (file.includes("\n")) return refuse("rx cannot probe a path containing a line break");
   if (ins.s0.mode & 0o7000)
-    return refuse(`${esc(file)} has a setuid, setgid or sticky bit that rx's rename would drop; clear it (chmod u-s,g-s,-t ${esc(file)}) or edit the file by hand`);
+    return refuse(`${esc(file)} has a setuid, setgid or sticky bit that rx's rename would drop; clear it (chmod u-s,g-s,-t ${shellWord(file)}) or edit the file by hand`);
   const probe = await probeMetadata(file, o.platform ?? process.platform, { uid: uid(), gid: ins.s0.gid });
   if (!probe.ok) return refuse(probe.reason);
 

@@ -2,7 +2,7 @@
 // as the verdict lines, in columns, wrapped to the window. Pure: text in, text out.
 
 import { styleText } from "node:util";
-import { shellWord } from "../post-merge/push.mjs";
+import { shellWord } from "../util.mjs";
 import { ageOf, clean } from "./board.mjs";
 
 /** @typedef {import("./board.mjs").Row} Row */

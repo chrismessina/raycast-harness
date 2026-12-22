@@ -58,11 +58,13 @@ export const deletesPublished = (kind) => kind === "REMOVE" || kind === "DELETED
 /**
  * Does disposition `d` answer requirement `n`'s kind? A stale REMOVE or DELETED row (the release
  * deletes the published copy) takes `remove-published` and nothing else; every other row (stale
- * CHECK / NEW?, png OLDER-SHOT / UNDECIDED) takes anything but `remove-published`.
+ * CHECK / NEW?, png OLDER-SHOT / UNDECIDED) takes `keep-local` and nothing else. `adopt-published`
+ * answers no row: rx copies no file, so while the row exists the local bytes are what ships. Once
+ * the published file is copied over the local one and gates run again, the row is gone.
  * @param {{ disposition: string }} d @param {{ kind: string }} n
  */
 export function dispositionFits(d, n) {
-  return deletesPublished(n.kind) === (d.disposition === "remove-published");
+  return d.disposition === (deletesPublished(n.kind) ? "remove-published" : "keep-local");
 }
 
 /**
@@ -82,7 +84,7 @@ export function staleDispositions(staleData) {
   return out;
 }
 
-/** The png outcomes that need a disposition (keep-local or adopt-published, never remove-published). */
+/** The png outcomes that need a disposition (keep-local, never remove-published). */
 export const PNG_DISPOSITION_KINDS = /** @type {const} */ (["OLDER-SHOT", "UNDECIDED"]);
 
 /**

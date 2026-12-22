@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { git } from "./git.mjs";
+import { shellWord } from "./util.mjs";
 
 const FIXED = [2, 55];
 
@@ -39,7 +40,7 @@ export function forkGitVerdict({ versionText, fork }) {
   return {
     verdict: "FAIL",
     message,
-    details: [{ text: `git -C ${fork.path} config maintenance.auto false` }, { text: `git -C ${fork.path} config gc.auto 0` }, { text: "or put git 2.55 or later first on PATH (brew install git)" }],
+    details: [{ text: `git -C ${shellWord(fork.path)} config maintenance.auto false` }, { text: `git -C ${shellWord(fork.path)} config gc.auto 0` }, { text: "or put git 2.55 or later first on PATH (brew install git)" }],
   };
 }
 

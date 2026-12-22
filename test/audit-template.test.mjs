@@ -8,7 +8,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { parseEntries } from "../src/audit/entries.mjs";
 import { rx } from "./helpers.mjs";
-import { PRESET, auditRecord, buildGated, byId, gates, stateDir, validPng, withGatedEnv } from "./gates-helpers.mjs";
+import { FORBIDDEN, PRESET, auditRecord, buildGated, byId, gates, stateDir, validPng, withGatedEnv } from "./gates-helpers.mjs";
 import { commit } from "./upstream-fixtures.mjs";
 
 /** `rx audit template`. @param {string} root @param {string} out */
@@ -51,6 +51,7 @@ test("audit template: one stub per required rule, stale/png disposition and exte
     assert.equal(byId(r)["audit-template"].verdict, "PASS");
     // The follow-up command names this root and survives a path with a space when pasted.
     const next = byId(r)["audit-template"].details.at(-1).text;
+    assert.ok(!JSON.stringify(byId(r)["audit-template"].details).includes("adopt-published"), "only answers record accepts are offered");
     assert.ok(next.includes(`--root '${root}'`) || next.includes(`--root ${root}`), next);
     assert.ok(next.includes(`--entries '${out}'`), next);
     assert.deepEqual(listing(state), before, "the template writes nothing under .git/rx");
@@ -61,7 +62,9 @@ test("audit template: one stub per required rule, stale/png disposition and exte
     const rules = stubs.filter((/** @type {any} */ s) => "id" in s);
     const disps = stubs.filter((/** @type {any} */ s) => "disposition" in s);
     const verifs = stubs.filter((/** @type {any} */ s) => "verification" in s);
-    assert.equal(rules.length + disps.length + verifs.length, stubs.length);
+    // The first item names the gates run the file was written for; record compares it.
+    assert.deepEqual(Object.keys(stubs[0]), ["template"]);
+    assert.equal(1 + rules.length + disps.length + verifs.length, stubs.length);
     for (const s of rules) assert.deepEqual(Object.keys(s), ["id", "scope", "result", "evidence"]);
     for (const s of rules) assert.deepEqual([s.scope, s.result, s.evidence], ["", "", ""]);
     assert.ok(rules.some((/** @type {any} */ s) => s.id === "export-actions"), "writesFiles makes export-actions applicable");
@@ -87,6 +90,7 @@ test("audit template: one stub per required rule, stale/png disposition and exte
 
     // Filled in without touching a key, it covers everything record requires.
     const filled = stubs.map((/** @type {any} */ s) => {
+      if ("template" in s) return s;
       if ("id" in s) return { ...s, scope: "src/**", result: "pass", evidence: "read the diff" };
       if ("verification" in s) return { ...s, result: "pass", evidence: "ran it" };
       return { ...s, disposition: s.localHash === "absent" ? "remove-published" : "keep-local", reason: "newer locally" };
@@ -133,6 +137,80 @@ test("audit template: --out inside the extension root or the git directory, or a
     assert.equal(missingParent.code, 2, missingParent.stdout);
     assert.equal(missingParent.json.results[0].id, "input");
   });
+});
+
+/** Fill every judgment of a template file in place. @param {string} file */
+function fill(file) {
+  const items = JSON.parse(readFileSync(file, "utf8")).map((/** @type {any} */ s) => {
+    if ("template" in s) return s;
+    if ("id" in s) return { ...s, scope: "src/**", result: "pass", evidence: "read the diff" };
+    if ("verification" in s) return { ...s, result: "pass", evidence: "ran it" };
+    return { ...s, disposition: s.localHash === "absent" ? "remove-published" : "keep-local", reason: "newer locally" };
+  });
+  writeFileSync(file, JSON.stringify(items));
+}
+
+test("audit record: a template filled in for an earlier gates run is refused once the code changed; the same tree gated again still takes it", async () => {
+  await withGatedEnv(async (dir) => {
+    const { root } = await buildGated(dir);
+    assert.equal((await gates(root)).code, 0);
+    const out = join(dir, "entries.json");
+    assert.equal((await template(root, out)).code, 0);
+    fill(out);
+
+    // Gated again with nothing changed: the judgments still describe this tree.
+    assert.equal((await gates(root)).code, 0);
+    const same = await auditRecord(root, out);
+    assert.equal(same.code, 0, same.stdout);
+
+    // A second template never touches the recorded audit.
+    const audit = join(await stateDir(root), "audit.json");
+    const recorded = readFileSync(audit, "utf8");
+    assert.equal((await template(root, join(dir, "second.json"))).code, 0);
+    assert.equal(readFileSync(audit, "utf8"), recorded);
+
+    // The code changes and gates run again: every rule id and effect still matches, the judgments do not.
+    const index = join(root, "src", "index.tsx");
+    writeFileSync(index, readFileSync(index, "utf8") + "\n// changed after the judgments were written\n");
+    await commit(root, {}, "change");
+    assert.equal((await gates(root)).code, 0);
+    const old = await auditRecord(root, out);
+    assert.equal(old.code, 2, old.stdout);
+    assert.equal(old.json.results[0].id, "input");
+    assert.match(old.json.results[0].message, /was written for an earlier rx gates run/);
+    assert.ok(!existsSync(audit), "nothing is authorized");
+  });
+});
+
+test("audit template: a rule id the preset lists twice gets one stub, and the filled file records", async () => {
+  await withGatedEnv(async (dir) => {
+    const { root } = await buildGated(dir);
+    const doubled = JSON.parse(readFileSync(PRESET, "utf8"));
+    const twice = doubled.rules.find((/** @type {any} */ r) => r.id === "copy-error") ?? doubled.rules[0];
+    doubled.rules.push(twice);
+    const preset = join(dir, "doubled.json");
+    writeFileSync(preset, JSON.stringify(doubled));
+    const g = await rx(["gates", "--root", root, "--preset", preset, "--forbidden", FORBIDDEN, "--json"]);
+    assert.equal(g.code, 0, g.stdout);
+    const out = join(dir, "entries.json");
+    const t = await rx(["audit", "template", "--root", root, "--preset", preset, "--out", out, "--json"]);
+    assert.equal(t.code, 0, t.stdout);
+    const ids = JSON.parse(readFileSync(out, "utf8")).flatMap((/** @type {any} */ s) => ("id" in s ? [s.id] : []));
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(t.json.data.entries, ids.length);
+    fill(out);
+    const r = await rx(["audit", "record", "--root", root, "--preset", preset, "--entries", out, "--json"]);
+    assert.equal(r.code, 0, r.stdout);
+  });
+});
+
+test("entries parser: the template item needs both fields, once; a file without one is still accepted", () => {
+  const item = { template: { fingerprint: "f", greptileRules: "d" } };
+  assert.deepEqual(parseEntries([item]).template, item.template);
+  assert.equal(parseEntries([]).template, null);
+  assert.throws(() => parseEntries([{ template: { fingerprint: "f" } }]), /template needs a non-empty "greptileRules"/);
+  assert.throws(() => parseEntries([{ ...item, id: "x" }]), /unknown key "id"/);
+  assert.throws(() => parseEntries([item, item]), /template item appears twice/);
 });
 
 test("entries parser: an untouched template (empty result, disposition, reason, scope, evidence) is malformed", () => {

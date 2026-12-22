@@ -27,6 +27,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, re
 import { dirname, join, resolve } from "node:path";
 import { RxError } from "../errors.mjs";
 import { git, isWorkTree } from "../git.mjs";
+import { shellWord } from "../util.mjs";
 import { loadPreset } from "../preset/load.mjs";
 import { repoStatePath } from "../state.mjs";
 
@@ -213,11 +214,6 @@ export function performMoves(planned, root, mover, log) {
   return { moved, held, failures, skipped };
 }
 
-/** @param {string} word */
-function shellWord(word) {
-  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
-}
-
 /** @param {string} path */
 function readInventory(path) {
   if (!existsSync(path)) return null;
@@ -362,7 +358,7 @@ async function restore({ results, log }, root, inventoryPath, filesDir) {
   }
   const realRoot = realpathSync(root);
   if (inv.root !== realRoot) {
-    results.error("holdout-inventory", `inventory belongs to ${inv.root}, not ${realRoot}; run \`rx holdout in --root ${inv.root}\``);
+    results.error("holdout-inventory", `inventory belongs to ${inv.root}, not ${realRoot}; run \`rx holdout in --root ${shellWord(inv.root)}\``);
     return { data };
   }
   results.pass("holdout-inventory", `${inv.entries.length} entr${inv.entries.length === 1 ? "y" : "ies"} in ${inventoryPath} for ${realRoot}`);

@@ -12,7 +12,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { xdgBase } from "../state.mjs";
-import { isObject } from "../util.mjs";
+import { isObject, shellWord } from "../util.mjs";
 import { canonical, esc, nameProblem, sortNames } from "./names.mjs";
 import { writeAll } from "./write.mjs";
 
@@ -59,7 +59,7 @@ function dirProblem(dir, st) {
   if (st.isSymbolicLink()) return `${esc(dir)} is a symlink; move it aside`;
   if (!st.isDirectory()) return `${esc(dir)} is not a directory; move it aside`;
   if (st.uid !== uid()) return `${esc(dir)} is owned by uid ${st.uid}, not by you; move it aside`;
-  if (st.mode & 0o077) return `${esc(dir)} has mode ${octal(st.mode)}; it must have no group or other bit: chmod 700 ${esc(dir)}`;
+  if (st.mode & 0o077) return `${esc(dir)} has mode ${octal(st.mode)}; it must have no group or other bit: chmod 700 ${shellWord(dir)}`;
   return null;
 }
 
@@ -68,7 +68,7 @@ function fileProblem(file, st) {
   if (!st.isFile()) return `${esc(file)} is not a regular file; move it aside`;
   if (st.uid !== uid()) return `${esc(file)} is owned by uid ${st.uid}, not by you; move it aside`;
   if (st.nlink !== 1) return `${esc(file)} has ${st.nlink} hard links; move it aside`;
-  if (st.mode & 0o077) return `${esc(file)} has mode ${octal(st.mode)}; it must have no group or other bit: chmod 600 ${esc(file)}`;
+  if (st.mode & 0o077) return `${esc(file)} has mode ${octal(st.mode)}; it must have no group or other bit: chmod 600 ${shellWord(file)}`;
   return null;
 }
 

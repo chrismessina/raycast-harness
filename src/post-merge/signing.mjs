@@ -3,6 +3,7 @@
 // authenticated user's signing key. The key itself lives in src/signing-key.mjs.
 
 import { RxError } from "../errors.mjs";
+import { shellWord } from "../util.mjs";
 import { git } from "../git.mjs";
 import { ensureSigningKey, inspectSigningKey, signingKeyRegistration } from "../signing-key.mjs";
 
@@ -33,7 +34,7 @@ export async function checkSigning({ top, dryRun }) {
       message: "the rx signing key is not registered on GitHub as a signing key; run these yourself in a terminal (an agent cannot: the first is interactive, and rx guard blocks commands that name the key's path)",
       details: [
         { text: "gh auth refresh -h github.com -s admin:ssh_signing_key" },
-        { text: `gh ssh-key add ${publicKeyPath} --type signing --title "rx post-merge signing"` },
+        { text: `gh ssh-key add ${shellWord(publicKeyPath)} --type signing --title "rx post-merge signing"` },
         { text: `optional, so git log --show-signature verifies it locally: add "${email} ${key.publicKey}" to the file gpg.ssh.allowedSignersFile names` },
       ],
       goOn: false,

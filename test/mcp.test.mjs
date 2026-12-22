@@ -703,13 +703,13 @@ test("allow with no list stored takes the lock when it will write: an existing l
 
 test("allow: a list publication that fails after the project write is ERROR mcp-exception with the rerun instruction", async () => {
   await world(async ({ dir, env }) => {
-    const root = ext(dir, "alpha", { settings: { deniedMcpServers: [{ serverName: "x" }] } });
+    const root = ext(dir, "alpha one", { settings: { deniedMcpServers: [{ serverName: "x" }] } });
     const p = storeList(["x"]);
     const listBefore = readFileSync(p.list, "utf8");
     _setListHooksForTests({ beforeRename: () => { throw new Error("disk full"); } });
     const r = await rx(["mcp", "allow", "x", "--root", root, "--json"], { env });
     assert.equal(r.code, 2);
-    assert.equal(result(r, "mcp-exception").message, `removed the deny from ${join(root, SETTINGS)} but could not record the exception; the next rx mcp apply denies x again; run rx mcp allow x --root ${root} again`);
+    assert.equal(result(r, "mcp-exception").message, `removed the deny from ${join(root, SETTINGS)} but could not record the exception; the next rx mcp apply denies x again; run rx mcp allow x --root '${root}' again`);
     assert.equal(readFileSync(p.list, "utf8"), listBefore);
     assert.deepEqual(readdirSync(p.dir).sort(), ["backups", "list.json"], "the temp and the lock are gone");
     _setListHooksForTests({ syncDir: () => { throw new Error("EIO"); } });
@@ -723,12 +723,12 @@ test("allow: a list publication that fails after the project write is ERROR mcp-
 
 test("apply: mcp-keep-on WARNs about a server named after the extension that an entry already denies, and leaves it", async () => {
   await world(async ({ dir, env }) => {
-    const root = ext(dir, "raycast-fathom", { pkg: { name: "fathom" }, settings: { deniedMcpServers: [{ serverName: "claude.ai Fathom" }] } });
+    const root = ext(dir, "raycast fathom", { pkg: { name: "fathom" }, settings: { deniedMcpServers: [{ serverName: "claude.ai Fathom" }] } });
     storeList(["claude.ai Fathom", "fathom", "other"]);
     const r = await rx(["mcp", "apply", "--root", root, "--json"], { env });
     assert.equal(r.code, 0, r.stdout);
     assert.equal(result(r, "mcp-keep-on").verdict, "WARN");
-    assert.equal(result(r, "mcp-keep-on").details[0].text, `${root}: claude.ai Fathom (slug fathom); rx mcp allow claude.ai Fathom --root ${root} removes an exact entry; edit ${join(root, SETTINGS)} by hand for any other`);
+    assert.equal(result(r, "mcp-keep-on").details[0].text, `${root}: claude.ai Fathom (slug fathom); rx mcp allow 'claude.ai Fathom' --root '${root}' removes an exact entry; edit ${join(root, SETTINGS)} by hand for any other`);
     assert.deepEqual(settingsOf(root).deniedMcpServers, [{ serverName: "claude.ai Fathom" }, { serverName: "other" }]);
     assert.deepEqual([r.json.data.projects[0].keptOn, r.json.data.projects[0].alreadyDeniedOwn], [["fathom"], ["claude.ai Fathom"]]);
   });

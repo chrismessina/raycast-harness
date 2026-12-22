@@ -54,6 +54,7 @@ import { EFFECTS, dispositionKey, readEntries } from "../audit/entries.mjs";
 import { freshGreptileRulesStamp, greptileRulesAgreementProblem, greptileRulesStamp, receiptRulesProblem, stampOf, withGreptileRulesSnapshot } from "../audit/greptile.mjs";
 import { GREPTILE_PREFIX, applicableRules, decide, deletesPublished, effectsOf, knownRuleIds, pngDispositions, staleDispositions } from "../audit/evaluate.mjs";
 import { runStep } from "../audit/step.mjs";
+import { shellWord } from "../util.mjs";
 import { Results } from "../verdict.mjs";
 import * as png from "./png.mjs";
 import * as shortcuts from "./shortcuts.mjs";
@@ -233,6 +234,8 @@ async function recordWith(ctx, auditPath, rules) {
   const current = await currentReceipt(ctx, loaded, key, rules);
   if (!current.ok) return empty(current.fingerprint);
   const { receipt, fresh, stamp } = current;
+  if (file.template && (file.template.fingerprint !== fresh.combined || file.template.greptileRules !== stamp.digest))
+    throw new RxError(`--entries ${entriesPath} was written for an earlier rx gates run, and the code, the preset or the Greptile rules changed since; run rx audit template with a new --out and carry over only the judgments the change does not touch`, { id: "input" });
 
   // 4. Applicability over the extension, exactly as preflight computes it.
   const { applicable, effects } = await applicability(root, loaded);
@@ -268,7 +271,8 @@ async function recordWith(ctx, auditPath, rules) {
     results.fail("audit-dispositions", `${d.unresolved.length} outcome(s) without a disposition; ${d.unmatched.length} disposition(s) match nothing in this run`, [
       ...d.unresolved.map((n) => ({ file: n.path, text: `${n.kind} needs a disposition${deletesPublished(n.kind) ? " remove-published" : ""}: localHash=${n.localHash} baseline=${n.baseline}` })),
       ...d.unmatched.map((x) => ({ file: x.path, text: required.some((n) => dispositionKey(n) === dispositionKey(x))
-        ? `${x.disposition} does not answer this row: remove-published answers a stale REMOVE or DELETED row and nothing else`
+        ? x.disposition === "adopt-published" ? "adopt-published copies nothing, so the local file would still ship: copy the published file over it and run rx gates again, or answer keep-local"
+        : `${x.disposition} does not answer this row: remove-published answers a stale REMOVE or DELETED row and nothing else`
         : `stale disposition: localHash=${x.localHash} baseline=${x.baseline} matches no current CHECK / NEW? / REMOVE / DELETED / OLDER-SHOT / UNDECIDED` })),
     ]);
   } else if (required.length) {
@@ -471,9 +475,6 @@ async function checkOut(out, root) {
   if (!existsSync(parent) || !statSync(parent).isDirectory()) throw new RxError(`--out ${out}: the directory ${parent} does not exist`, { id: "input" });
 }
 
-/** One argument as a POSIX shell word, quoted only when it needs it. @param {string} s */
-const shellArg = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
-
 /** @param {import("../cli.mjs").CommandContext} ctx */
 async function template(ctx) {
   const { args, results, cwd } = ctx;
@@ -495,17 +496,20 @@ async function template(ctx) {
     if (pngResults.some((r) => r.verdict === "ERROR")) return empty();
     const required = [...pngDispositions(pngFiles), ...staleDispositions(staleData)];
 
+    // One stub per id: a preset may list a rule twice, and record refuses a repeated entry.
+    const ids = [...new Set(applicable.map((a) => a.id))];
     const stubs = [
-      ...applicable.map((a) => ({ id: a.id, scope: "", result: "", evidence: "" })),
+      { template: { fingerprint: current.fresh.combined, greptileRules: current.stamp.digest } },
+      ...ids.map((id) => ({ id, scope: "", result: "", evidence: "" })),
       ...required.map((n) => ({ path: n.path, localHash: n.localHash, baseline: n.baseline, disposition: "", reason: "" })),
       ...effects.map((e) => ({ verification: e, result: "", evidence: "" })),
     ];
     writeFileSync(out, JSON.stringify(stubs, null, 2) + "\n", { flag: "wx" });
-    results.pass("audit-template", `wrote ${out}: ${applicable.length} rule entr${applicable.length === 1 ? "y" : "ies"}, ${required.length} disposition(s), ${effects.length} verification(s) to fill in`, [
-      ...required.map((n) => ({ file: n.path, text: `${n.kind}: disposition ${deletesPublished(n.kind) ? "remove-published" : "keep-local or adopt-published"}` })),
-      { text: `then: rx audit record --root ${shellArg(root)} --preset ${shellArg(loaded.path)} --entries ${shellArg(out)}` },
+    results.pass("audit-template", `wrote ${out}: ${ids.length} rule entr${ids.length === 1 ? "y" : "ies"}, ${required.length} disposition(s), ${effects.length} verification(s) to fill in`, [
+      ...required.map((n) => ({ file: n.path, text: `${n.kind}: disposition ${deletesPublished(n.kind) ? "remove-published" : "keep-local, or copy the published file over it and run rx gates again"}` })),
+      { text: `then: rx audit record --root ${shellWord(root)} --preset ${shellWord(loaded.path)} --entries ${shellWord(out)}` },
     ]);
-    return { data: { written: true, out, entries: applicable.length, dispositions: required.length, verifications: effects.length, applicable: applicable.map((a) => a.id) } };
+    return { data: { written: true, out, entries: ids.length, dispositions: required.length, verifications: effects.length, applicable: ids } };
   });
 }
 

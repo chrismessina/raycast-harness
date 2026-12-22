@@ -35,6 +35,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RxError } from "./errors.mjs";
+import { shellWord } from "./util.mjs";
 import { xdgBase } from "./state.mjs";
 
 const KEY_BYTES = 32;
@@ -78,7 +79,7 @@ export function privateDirProblem(dir, label = "attestation key directory") {
   }
   if (!st.isDirectory()) return `the rx ${label} ${dir} is not a directory; remove it by hand`;
   const mode = st.mode & 0o777;
-  if (mode & 0o077) return `the rx ${label} ${dir} has mode ${mode.toString(8).padStart(4, "0")}; it must not be accessible to group or other, and rx does not change a directory it did not create: run chmod 700 ${dir}`;
+  if (mode & 0o077) return `the rx ${label} ${dir} has mode ${mode.toString(8).padStart(4, "0")}; it must not be accessible to group or other, and rx does not change a directory it did not create: run chmod 700 ${shellWord(dir)}`;
   return null;
 }
 

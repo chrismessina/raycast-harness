@@ -333,7 +333,7 @@ test("ship.keep is ancestor/descendant aware and per extension: the kept file st
 
 test("monorepo: in refuses to restore into a different extension root than the inventory records", async () => {
   await withTempDir(async (dir) => {
-    const repo = join(dir, "repo");
+    const repo = join(dir, "my repo");
     mkdirSync(repo);
     gitInit(repo);
     const a = fakeExtension(repo, "a");
@@ -348,6 +348,7 @@ test("monorepo: in refuses to restore into a different extension root than the i
     assert.equal(r.code, 2, r.stdout);
     assert.equal(by(r.json)["holdout-inventory"].verdict, "ERROR");
     assert.match(by(r.json)["holdout-inventory"].message, /inventory belongs to .*\/a, not .*\/b/);
+    assert.ok(by(r.json)["holdout-inventory"].message.endsWith(`run \`rx holdout in --root '${realpathSync(repo)}/a'\``), by(r.json)["holdout-inventory"].message);
     assert.ok(!existsSync(join(b, ".env")), "nothing landed in b");
     r = await rx(["holdout", "in", "--root", a, "--json"], { cwd: dir });
     assert.equal(r.code, 0, r.stdout);

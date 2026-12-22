@@ -18,6 +18,9 @@ test("forkGitVerdict: older git passes only when the fork has maintenance and gc
   const half = forkGitVerdict({ versionText: old, fork: { path: FORK, exists: true, maintenanceAuto: false, gcAuto: null } });
   assert.equal(half.verdict, "FAIL");
   assert.deepEqual(half.details.map((d) => d.text), [`git -C ${FORK} config maintenance.auto false`, `git -C ${FORK} config gc.auto 0`, "or put git 2.55 or later first on PATH (brew install git)"]);
+  // The commands are pasted into a shell, so a path with a space is one word.
+  const spaced = forkGitVerdict({ versionText: "git version 2.54.0", fork: { path: "/Users/a b/fork", exists: true, maintenanceAuto: null, gcAuto: null } });
+  assert.deepEqual(spaced.details.slice(0, 2).map((d) => d.text), ["git -C '/Users/a b/fork' config maintenance.auto false", "git -C '/Users/a b/fork' config gc.auto 0"]);
   const none = forkGitVerdict({ versionText: old, fork: { path: FORK, exists: false } });
   assert.equal(none.verdict, "FAIL");
   assert.match(none.message, /^git 2\.54\.0 on PATH predates 2\.55/);

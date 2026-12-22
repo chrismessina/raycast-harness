@@ -3,7 +3,7 @@
 
 import { stripVTControlCharacters } from "node:util";
 import { PLACEHOLDER } from "../changelog/parse.mjs";
-import { shellWord } from "../post-merge/push.mjs";
+import { shellWord } from "../util.mjs";
 import { isWorking } from "./local.mjs";
 
 /** @typedef {import("./github.mjs").Pr} Pr */

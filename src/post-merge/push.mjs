@@ -6,6 +6,7 @@
 
 import { RxError } from "../errors.mjs";
 import { git } from "../git.mjs";
+import { shellWord } from "../util.mjs";
 import { sameSide, treeSide, typeOfMode } from "./sides.mjs";
 
 /** @typedef {import("./decide.mjs").PathPlan} PathPlan */
@@ -195,20 +196,6 @@ export async function gitAt(url, args, opts) {
     if (e instanceof RxError) e.message = shown(e.message);
     throw e;
   }
-}
-
-/** Characters that would break a printed line. */
-const UNPRINTABLE = /[\p{Cc}\u2028\u2029]/u;
-/**
- * A word for a command to copy: bare when safe, else single-quoted; one that would break the line
- * is `$'…'` (zsh, bash) with those characters as octal bytes, so the command still names it exactly.
- * @param {string} w
- */
-export function shellWord(w) {
-  if (/^[\w./@+:-]+$/.test(w)) return w;
-  if (!UNPRINTABLE.test(w)) return `'${w.replace(/'/g, `'\\''`)}'`;
-  const octal = (/** @type {string} */ c) => [...Buffer.from(c)].map((b) => `\\${b.toString(8).padStart(3, "0")}`).join("");
-  return `$'${[...w].map((c) => (UNPRINTABLE.test(c) ? octal(c) : /['\\]/.test(c) ? `\\${c}` : c)).join("")}'`;
 }
 
 /**

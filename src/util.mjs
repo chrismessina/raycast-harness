@@ -29,3 +29,17 @@ export function isUnder(path, dir) {
 export function ownerExecutable(mode) {
   return (mode & 0o100) !== 0;
 }
+
+/** Characters that would break a printed line. */
+const UNPRINTABLE = /[\p{Cc}\u2028\u2029]/u;
+/**
+ * One argument of a command rx prints for someone to paste: bare when safe, else single-quoted; one that would break the line
+ * is `$'…'` (zsh, bash) with those characters as octal bytes, so the command still names it exactly.
+ * @param {string} w
+ */
+export function shellWord(w) {
+  if (/^[\w./@+:-]+$/.test(w)) return w;
+  if (!UNPRINTABLE.test(w)) return `'${w.replace(/'/g, `'\\''`)}'`;
+  const octal = (/** @type {string} */ c) => [...Buffer.from(c)].map((b) => `\\${b.toString(8).padStart(3, "0")}`).join("");
+  return `$'${[...w].map((c) => (UNPRINTABLE.test(c) ? octal(c) : /['\\]/.test(c) ? `\\${c}` : c)).join("")}'`;
+}

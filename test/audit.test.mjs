@@ -266,9 +266,13 @@ test("audit record: a png UNDECIDED image (color metadata differs) needs a dispo
     // The guard recomputes the same decision and allows the publish (raycast/extensions#33805).
     const allowed = await guard(bashPayload(["npm", "run", "publish"].join(" "), root));
     assert.equal(byId(allowed).guard.verdict, "PASS", byId(allowed).guard.message);
-    // adopt-published answers it too.
+    // adopt-published answers nothing: rx copies no file, so the local bytes would ship under an
+    // audit that says the published ones do. The remedy is to copy the file, which removes the row.
     const adopt = await auditRecord(root, writeEntries(dir, fullEntries({ extra: [...staleDisps, { ...keep, disposition: "adopt-published" }] })));
-    assert.equal(adopt.code, 0, adopt.stdout);
+    assert.equal(adopt.code, 1, adopt.stdout);
+    assert.deepEqual(adopt.json.data.blocking, ["dispositions: 1 missing, 1 unmatched"]);
+    assert.ok(byId(adopt)["audit-dispositions"].details.some((/** @type {any} */ d) => /adopt-published copies nothing.*copy the published file over it and run rx gates again/.test(d.text)), adopt.stdout);
+    assert.notEqual(byId(await guard(bashPayload(["npm", "run", "publish"].join(" "), root))).guard.verdict, "PASS");
   });
 });
 
