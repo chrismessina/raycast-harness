@@ -28,6 +28,7 @@ import { join, resolve, sep } from "node:path";
 import { RxError, firstLine } from "./errors.mjs";
 import { PUBLISH_SKIPS } from "./payload.mjs";
 import { ghApi } from "./gh.mjs";
+import { DEFAULT_RAY_CLONE, forkBranchState } from "./ray-clone.mjs";
 import { git } from "./git.mjs";
 import { cachePath, cachePathReadOnly } from "./state.mjs";
 
@@ -35,17 +36,23 @@ export const UPSTREAM_BRANCH = "main";
 let UPSTREAM_URL = "https://github.com/raycast/extensions.git";
 /** @type {((name: string) => Promise<boolean>) | null} */
 let publicationProbe = null;
+/** @type {((name: string) => Promise<boolean>) | null} */
+let forkProbe = null;
+/** @type {string | null} */
+let rayClone = null;
 let lockWaitMs = 120_000;
 let lockStaleMs = 600_000;
 
 /**
  * Test hooks: point the fetch at a local bare repository, replace the GitHub publication lookup,
- * shorten the lock timings. Pass `null` to restore a default.
- * @param {{ url?: string | null, probe?: ((name: string) => Promise<boolean>) | null, lockWaitMs?: number | null, lockStaleMs?: number | null }} o
+ * shorten the lock timings, replace the fork-branch lookup (`fork`), point at another ray clone (`rayClone`). Pass `null` to restore a default.
+ * @param {{ url?: string | null, probe?: ((name: string) => Promise<boolean>) | null, fork?: ((name: string) => Promise<boolean>) | null, rayClone?: string | null, lockWaitMs?: number | null, lockStaleMs?: number | null }} o
  */
-export function _setUpstreamForTests({ url, probe, lockWaitMs: wait, lockStaleMs: stale }) {
+export function _setUpstreamForTests({ url, probe, fork, rayClone: clone, lockWaitMs: wait, lockStaleMs: stale }) {
   if (url !== undefined) UPSTREAM_URL = url ?? "https://github.com/raycast/extensions.git";
   if (probe !== undefined) publicationProbe = probe;
+  if (fork !== undefined) forkProbe = fork;
+  if (clone !== undefined) rayClone = clone;
   if (wait !== undefined) lockWaitMs = wait ?? 120_000;
   if (stale !== undefined) lockStaleMs = stale ?? 600_000;
 }
@@ -168,6 +175,24 @@ export async function isPublished(name) {
     if (e instanceof RxError) throw new RxError(`publication lookup for ${name} failed: ${e.message}; cannot prove freshness`, { id: "github" });
     throw e;
   }
+}
+
+/** Where ray's fork clone is read from (`src/ray-clone.mjs`); a test points it elsewhere. */
+export function rayClonePath() {
+  return rayClone ?? DEFAULT_RAY_CLONE;
+}
+
+/**
+ * Will ray find an `ext/<name>` branch it keeps on the fork it uses (`forkBranchState`,
+ * src/ray-clone.mjs)? When it does, ray checks that branch for edits instead of comparing the Store
+ * with the local publish tag. Network: `gh api` (the fork, when ray has no clone; the branch; a
+ * merged-PR search for its head). Any failure → RxError `github`, never false.
+ * @param {string} name
+ */
+export async function forkHasBranch(name) {
+  validName(name);
+  if (forkProbe) return forkProbe(name);
+  return forkBranchState(name, { api: (path) => ghApi(path), clone: rayClonePath() });
 }
 
 /**

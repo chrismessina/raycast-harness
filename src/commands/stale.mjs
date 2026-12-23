@@ -33,6 +33,7 @@ import { blobId, skipSegment } from "../upstream.mjs";
 import { repoStatePathReadOnly } from "../state.mjs";
 import { readPresetFields } from "./holdout.mjs";
 import { isUnder, ownerExecutable } from "../util.mjs";
+import { checkPublishTag } from "../stale-tag.mjs";
 
 /** @type {import("../cli.mjs").CommandSpec} */
 export const spec = {
@@ -43,7 +44,7 @@ export const spec = {
     "--root": { type: "string", value: "<dir>", help: "extension root" },
     "--preset": { type: "string", value: "<file>", help: "preset JSON, validated against the preset schema; reads holdout.localOnly so a listed path the published copy has and local lacks is REMOVE (a deliberate deletion), not ONLY-PUB" },
   },
-  network: "GitHub API (publication lookup) and `git fetch` of raycast/extensions into the cross-repo cache",
+  network: "GitHub API (publication lookup; when the tag does not match, the fork-branch and merged-PR lookups); reads ray's fork clone (~/.config/raycast/public-extensions-fork) without changing it; and `git fetch` of raycast/extensions into the cross-repo cache",
   state: "reads/writes cache/upstream/ (sparse checkout); writes repo/stale/baseline.json { name, published, baseline, at } (no cache path)",
   checks: {
     stale: { description: "N/A when the extension is not published (no baseline to compare)", levels: ["N/A"] },
@@ -55,12 +56,14 @@ export const spec = {
     "stale-remove": { description: "published files the preset's holdout.localOnly lists and local lacks (held out by rx holdout, or absent); publishing deletes them on purpose; WARN requiring an audit disposition remove-published", levels: ["WARN"] },
     "stale-deleted": { description: "published files local deleted (in the working tree or an unreleased commit) whose published blob is at that path in a commit reachable from local HEAD; publishing deletes them; WARN requiring an audit disposition remove-published", levels: ["WARN"] },
     "stale-unhandled": "symlink, mode change or undecidable path (FAIL)",
+    "stale-publish-tag": { description: "the commit ray compares before a submission (the local tag ray leaves, else the root commit) matches the published copy (PASS); FAIL when a later commit does, naming it and the `rx tag move` command; WARN when none does, when the fork lookup fails, or when there is nothing to compare; N/A outside a git repository, in a raycast/extensions checkout, when ray's clone holds a pull tag that still matches the published copy, or with an ext/<name> branch ray keeps on its fork", levels: ["PASS", "FAIL", "WARN", "N/A"] },
   },
   data: {
     name: "string — package.json name",
     published: "boolean",
     publishedDir: "string | null — cache path of the published copy (a convenience for this run; never persisted)",
     baseline: "string | null — raycast/extensions main commit the comparison used",
+    tag: "{ name, at, matches, candidate, forkBranch } | null — the tag check: at is the tag's commit (null without one), candidate the oldest later commit that matches the published copy, forkBranch whether ext/<name> is on the fork (null when not looked up)",
     files: "[{ path, class, localHash, publishedHash | null, note }] — class ∈ MINE CHECK NEW? UPSTREAM ONLY-PUB REMOVE DELETED UNHANDLED; localHash is the git blob id of the on-disk bytes (null when absent locally; a REMOVE or DELETED disposition keys it as \"absent\")",
   },
 };
@@ -127,7 +130,8 @@ async function compare(dir, name, copy, results, localOnly) {
       results.add(verdict, id, `${rows.length} ${rows.length === 1 ? "path" : "paths"}: ${summary}`, rows.map((r) => ({ file: r.path, text: `${cls} ${r.note}` })));
     }
   }
-  return { data: { name, published: true, publishedDir, baseline: copy.baseline, files } };
+  const tag = await checkPublishTag({ dir, name, copy, results });
+  return { data: { name, published: true, publishedDir, baseline: copy.baseline, files, tag } };
 }
 
 /**
@@ -153,8 +157,8 @@ export function listedLocalOnly(path, localOnly) {
   return localOnly.find((p) => isUnder(path, p)) ?? null;
 }
 
-/** @param {string} dir */
-function readName(dir) {
+/** The extension's package name, from package.json at `dir`. @param {string} dir */
+export function readName(dir) {
   let pkg;
   try {
     pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));

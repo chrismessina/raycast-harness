@@ -13,8 +13,11 @@ import { staleDispositions } from "../src/audit/evaluate.mjs";
 const FIX = join(FIXTURES, "stale", "alpha");
 const EXPECTED = JSON.parse(readFileSync(join(FIX, "expected.json"), "utf8"));
 const savedCache = process.env.XDG_CACHE_HOME;
+// The fork-branch lookup stale-publish-tag makes on a mismatching tag (test/stale-tag.test.mjs covers it).
+// …and never this machine's real ray clone.
+_setUpstreamForTests({ fork: async () => false, rayClone: "/nonexistent/rx-test-ray-clone" });
 after(() => {
-  _setUpstreamForTests({ url: null, probe: null });
+  _setUpstreamForTests({ url: null, probe: null, fork: null, rayClone: null });
   if (savedCache === undefined) delete process.env.XDG_CACHE_HOME;
   else process.env.XDG_CACHE_HOME = savedCache;
 });
@@ -103,8 +106,7 @@ test("stale: a fully identical tree is one PASS stale-mine 'identical to publish
     await commit(local, files, "same as published");
     const r = await rx(["stale", "--json"], { cwd: local });
     assert.equal(r.code, 0, r.stdout);
-    assert.equal(r.json.results.length, 1);
-    assert.equal(r.json.results[0].id, "stale-mine");
+    assert.deepEqual(r.json.results.map((/** @type {any} */ x) => [x.id, x.verdict]), [["stale-mine", "PASS"], ["stale-publish-tag", "PASS"]]);
     assert.match(r.json.results[0].message, /identical to published \(3 files/);
     assert.ok(r.json.data.files.every((f) => f.class === "MINE"));
   });
