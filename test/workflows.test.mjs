@@ -104,6 +104,9 @@ test("the release workflows split as designed: one unprivileged job runs npm ci;
   assert.deepEqual(Object.keys(lib.jobs), ["test", "release"]);
   assert.deepEqual(lib.jobs.test.permissions, { contents: "read" });
   assert.deepEqual(lib.jobs.release.permissions, { contents: "write", actions: "write" });
+  // Only the tests need the caller's runner: a library that needs macOS must not wait for a Mac to be tagged.
+  assert.equal(lib.jobs.test["runs-on"], "${{ inputs.runs-on }}");
+  assert.equal(lib.jobs.release["runs-on"], "ubuntu-latest");
   /** @type {Record<string, number>} */
   const harnessCheckouts = {};
   for (const [f, wf] of [["release.yml", rx], ["npm-library-release.yml", lib]]) {

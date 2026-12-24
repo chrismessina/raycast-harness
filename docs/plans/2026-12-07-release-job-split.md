@@ -63,7 +63,7 @@ The trigger, the `if: github.event_name == 'release' || github.ref_type == 'tag'
   - setup-node, then `npm ci`;
   - the plan, as outputs `phase` and `tag`;
   - when `prepare`: bump, then the library's test command.
-- **job `release`** (`needs: test`; `contents: write` and `actions: write`, the most the caller stub grants):
+- **job `release`** (`needs: test`; always on `ubuntu-latest`, since it installs nothing; `contents: write` and `actions: write`, the most the caller stub grants):
   - a fresh checkout at `GITHUB_SHA` with no credentials, and the origin/main-tip check again;
   - the harness checkout;
   - setup-node with caching off, and no `npm ci`;

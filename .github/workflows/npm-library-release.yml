@@ -112,7 +112,9 @@ jobs:
 
   release:
     needs: test
-    runs-on: ${{ inputs.runs-on }}
+    # Always Linux, whatever the tests need: this job installs nothing, so a package's `os` field
+    # does not apply, and macOS runners can be unavailable for longer than GitHub waits.
+    runs-on: ubuntu-latest
     permissions:
       contents: write # the release commit, the tag and the GitHub release
       actions: write # start the library's publish.yml
