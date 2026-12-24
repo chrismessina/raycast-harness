@@ -4,8 +4,8 @@
 
 ### New
 
-- `rx stale` checks the tag ray compares before a submission, and FAILs when a later commit matches the Store better, naming it, so "some contributions are available" turns up before gates instead of at submit.
-- `rx tag move` moves that tag to the commit `rx stale` names, pinned to the tag's current commit and the Store copy `rx stale` cached, and refuses if either changed. It does not check the live Store; the next `rx gates` does.
+- `rx stale` FAILs when a later commit matches the Store better than the tag ray compares, so "some contributions are available" shows up before gates.
+- `rx tag move` moves that tag to the commit `rx stale` names. It refuses if the tag or the cached Store copy changed, and does not check the live Store.
 
 ## 0.10.0
 
